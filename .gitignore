@@ -1,5 +1,5 @@
 venv/
-data
+/data/
 MC Monitoring.pdf
 .env
 
