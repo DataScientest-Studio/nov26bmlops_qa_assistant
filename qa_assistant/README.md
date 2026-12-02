@@ -20,7 +20,11 @@ before use.
 
 ## Configuration and deployment
 
-1. From the project root, create `.env` from the template if it does not exist:
+Run the commands in this README from `qa_assistant/`, the directory containing
+this file. The repository root has a separate `.env.example` for TaxiFare; use
+the template inside `qa_assistant/` for the assistant.
+
+1. From `qa_assistant/`, create `.env` from its template if it does not exist:
 
    ```bash
    test -e .env || cp .env.example .env
