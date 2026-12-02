@@ -175,6 +175,8 @@ the template inside `qa_assistant/` for the assistant.
    or delete an existing account.
 
    `.env` is ignored by Git. Never commit API keys, passwords, or tokens.
+   Enabling LangSmith tracing can also send application inputs and outputs to
+   LangSmith; consider their sensitivity before enabling it.
 
 3. Build and start the services:
 
@@ -187,6 +189,29 @@ the template inside `qa_assistant/` for the assistant.
    The interactive API documentation is available at
    [assistant API docs](http://localhost:8000/docs) and
    [authentication API docs](http://localhost:8001/docs).
+
+After changing `.env`, recreate the services to apply the new configuration:
+
+```bash
+docker compose up -d --force-recreate auth main streamlit
+```
+
+Recreating auth invalidates active tokens; sign in again. Persistent data is
+retained in Docker volumes.
+
+## Using the assistant
+
+After signing in, select a feature in the sidebar. For **Code analysis** or
+**Complete pipeline**, enter Python application code; for **Test generation**,
+enter a function; for **Test explanation**, enter a pytest test. Select
+**Submit** to see the result. **Chat** provides a conversational interface, and
+**History** shows previous entries for the signed-in user.
+
+The complete pipeline generates and explains tests only when its analysis marks
+the code as optimal. Use code containing a function or named lambda: if the
+analysis marks code without one as optimal, the pipeline returns HTTP 422
+instead of generating a test. Generated tests are returned as text, not run by
+the assistant; review and run them separately.
 
 ## Makefile commands
 
@@ -224,9 +249,10 @@ requests with `session_id`, use the authenticated username; chat requires
 `config.configurable.thread_id` to equal `chat:<username>`. Tokens expire after
 eight hours.
 
-Inputs are validated before model calls: invalid Python syntax returns HTTP 422;
-test generation requires a function or named lambda, test explanation requires
-a pytest test, and the complete pipeline rejects test code.
+Before model calls, invalid Python syntax returns HTTP 422; test generation
+requires a function or named lambda, test explanation requires a pytest test,
+and the complete pipeline rejects test code. The pipeline checks for a
+function or named lambda after analysis when generation is needed.
 
 ## Testing
 
@@ -364,9 +390,10 @@ HTTP API and runs independently of the Docker services.
 ## Data and deployment notes
 
 Docker volumes `auth_data` and `history_data` retain password hashes and
-LangGraph history across container restarts and `make down`. Existing in-memory
-data is not migrated. **`docker compose down -v` deletes these volumes.** The
-application does not encrypt them; treat backups as sensitive.
+LangGraph history, including submitted content and responses, across container
+restarts and `make down`. Existing in-memory data is not migrated.
+**`docker compose down -v` deletes these volumes.** The application does not
+encrypt them; treat the volumes and backups as sensitive.
 
 Sessions remain in memory and are not shared between workers. Restarting auth
 invalidates active tokens, so users must sign in again. Outside Docker, user
@@ -379,3 +406,21 @@ empties the current editor without removing its result.
 
 The exposed ports and bearer tokens without TLS are intended for local use, not
 production deployment.
+
+## Troubleshooting
+
+- **Services do not start:** Confirm Docker is running and ports 8000, 8001,
+  and 8501 are available. Run `docker compose ps` and `make logs` to inspect
+  service status and logs. Health checks confirm the APIs respond, not that
+  model requests will succeed.
+- **Authentication fails:** An existing username returns HTTP 409 on signup.
+  An HTTP 401 may mean the credentials are invalid or the token expired or
+  was invalidated by an auth restart; sign in again. HTTP 403 on assistant
+  requests indicates a `session_id` or chat thread that does not match the
+  signed-in user.
+- **Assistant cannot reach authentication:** HTTP 503 indicates the auth
+  service could not be reached; HTTP 502 indicates an invalid or unsuccessful
+  response from it. Check the service status and logs.
+- **Model requests fail:** Check the provider key, `CHAT_MODEL`, provider
+  availability, and the assistant logs. Recreate services after changing
+  `.env`. Avoid sharing secrets or sensitive request contents when sharing logs.
