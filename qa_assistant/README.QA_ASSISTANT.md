@@ -12,7 +12,7 @@ before use.
 
 ## Project structure
 
-The tree below shows the tracked project files, excluding `.gitkeep` placeholders.
+The tree below shows the project structure, excluding `.gitkeep` placeholders.
 
 ```text
 qa_assistant/
@@ -43,6 +43,8 @@ qa_assistant/
 │           ├── bug_history.csv
 │           ├── module_test_map.csv
 │           └── tickets.csv
+├── evaluation/                          # Reserved for evaluation scripts and results
+├── monitoring/                          # Reserved for monitoring configuration
 ├── pyproject.toml
 ├── qa_assistant.code-workspace
 ├── src/
