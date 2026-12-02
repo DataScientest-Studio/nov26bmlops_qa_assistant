@@ -40,6 +40,7 @@ jobs:
             "http://${MAC_TAILSCALE_HOST}:${AUTH_PORT}/login")
 
           TOKEN=$(echo "$RESPONSE" | jq -r '.access_token // .token')
+          echo "::add-mask::$TOKEN"
 
           if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
             echo "Login response did not contain a token:"
@@ -61,7 +62,10 @@ jobs:
             def add(a, b):
                 return a + b
         run: |
-          jq -n --arg code "$CODE_TO_ANALYZE" '{code: $code}' > payload.json
+          jq -n \
+            --arg code "$CODE_TO_ANALYZE" \
+            --arg session_id "$TEST_USERNAME" \
+            '{code: $code, session_id: $session_id}' > payload.json
 
           curl --fail-with-body \
             -X POST \
