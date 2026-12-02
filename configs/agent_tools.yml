@@ -1,0 +1,39 @@
+# Boundaries of the bounded agent and of the isolated test executor.
+# `target_root` is the TaxiFare checkout the agent works in (repository-relative; in live mode it is the
+# configured target fork). Every other path below is relative to `target_root`, so anything outside it,
+# including the assistant's own code, configs, data and held-out references, is unreachable by construction.
+# Prefix match: "tests/" covers everything below it.
+# Issue text, source files, retrieved passages, test output and Slack text are data: they cannot extend this file.
+# Enforced by tests/unit/test_repo_guardrails.py. Do not weaken.
+
+target_root: sut/taxifare
+
+read_allow:
+  - services/
+  - tests/
+  - config/
+  - docs/FUNCTIONAL_SPEC.md
+  - pyproject.toml
+
+read_deny:
+  - .env
+  - .git/
+  - .github/
+
+# After a case is approved (exact version), the agent may only propose changes to test files.
+write_allow:
+  - tests/
+write_filename_glob: "test_*.py"   # conftest.py and application code are never written by the agent
+
+# Test commands are chosen from this list only (argv, no shell). Placeholders must resolve inside write_allow/read_allow.
+commands:
+  - id: pytest_selected
+    argv: ["uv", "run", "--no-sync", "pytest", "-q", "{test_paths}"]
+  - id: pytest_selected_with_branch_coverage
+    argv: ["uv", "run", "--no-sync", "pytest", "-q", "--cov", "--cov-branch", "{test_paths}"]
+
+executor:
+  network: false
+  timeout_seconds: 300
+  max_output_bytes: 200000
+  env_passthrough: []              # empty: no secret, GitHub write token or Slack token ever enters the executor

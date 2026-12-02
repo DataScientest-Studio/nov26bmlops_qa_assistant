@@ -1,10 +1,25 @@
-venv/
-/data/
-MC Monitoring.pdf
+# Environments and secrets
 .env
-
 .venv/
+venv/
+
+# Python / test artifacts
 __pycache__/
 .pytest_cache/
-*.pkl
+.ruff_cache/
+.mypy_cache/
 .coverage
+*.pkl
+
+# macOS
+.DS_Store
+
+# QA Assistant runtime state (never commit)
+var/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# TaxiFare (system under test): local data and an unrelated file from the upstream teaching platform
+sut/taxifare/data/
+MC Monitoring.pdf

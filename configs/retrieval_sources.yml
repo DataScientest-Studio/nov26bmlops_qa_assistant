@@ -1,0 +1,20 @@
+# What the assistant may retrieve from, read as structured input, and must never see.
+# Paths are relative to the repository root. Enforced by tests/unit/test_repo_guardrails.py. Do not weaken.
+
+# Retrieval index: versioned specification passages that support or qualify an expected result.
+# A small corpus: a section-based or lexical baseline first; embeddings only if evaluation shows a gain.
+index:
+  - sut/taxifare/docs/FUNCTIONAL_SPEC.md
+
+# Read directly by the workflow (parsed, not retrieved): ticket text, criteria, coverage map, incident history.
+structured_inputs:
+  - data/catalogue/source_documents/user_stories.md
+  - data/catalogue/tabular_data/tickets.csv
+  - data/catalogue/tabular_data/module_test_map.csv
+  - data/catalogue/tabular_data/bug_history.csv
+
+# Held out: evaluation references. Never indexed, never in a prompt, never reachable by an agent tool.
+# They live outside the target checkout (sut/taxifare), so the agent cannot reach them by construction.
+held_out:
+  - data/catalogue/evaluation_sets/
+  - evaluation/

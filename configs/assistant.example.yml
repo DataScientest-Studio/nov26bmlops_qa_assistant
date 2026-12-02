@@ -1,0 +1,41 @@
+# Copy to configs/assistant.yml and fill in. Nothing here is a secret (secrets come from the environment).
+# Everything environment-specific is configuration: no id, repo, channel or model is hard-coded in code.
+# Prefer stable node ids over display names for the GitHub project, field and option.
+
+mode: simulated            # overridden by ASSISTANT_MODE
+
+github:
+  organization: ""                 # organization that owns the Projects board
+  project_node_id: ""              # ProjectV2 node id (stable); the board title is not used for matching
+  status_field_node_id: ""         # the "Status" single-select field
+  test_option_id: ""               # the "Test" option id (stable)
+  allowed_repositories: []         # ["owner/repo", ...]; an item from any other repo is rejected
+  assistant_repository: ""         # receives repository_dispatch; hosts .github/workflows on its default branch
+  target_repository: ""            # fork where generated tests land on an assistant-owned branch
+  dispatch_event_type: qa_requested
+  branch_prefix: qa-assistant/     # assistant-owned branches only
+
+slack:
+  channel_id: ""
+  one_thread_per_issue: true
+
+llm:
+  provider: ""                     # configurable; recorded in every trace
+  model: ""
+  temperature: 0
+  max_output_tokens: 2000
+  timeout_seconds: 60
+  max_retries: 2
+
+reviewers:                         # Slack identity -> project identity. Only these may approve.
+  - slack_user_id: ""
+    github_login: ""
+    roles: [approver]              # approver | viewer
+
+workflow:
+  max_retries: 3
+  retry_backoff_seconds: 5
+  clarification_ttl_hours: 72      # an unanswered question marks the case blocked, not failed
+
+specification:
+  path: sut/taxifare/docs/FUNCTIONAL_SPEC.md   # versioned: the revision recorded in every report is the git tag/commit
