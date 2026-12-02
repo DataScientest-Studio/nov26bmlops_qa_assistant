@@ -1,0 +1,71 @@
+name: PR API integration tests
+
+on:
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  api-tests:
+    runs-on: ubuntu-latest
+
+    env:
+      MAC_TAILSCALE_HOST: ${{ secrets.MAC_TAILSCALE_HOST }}
+      AUTH_PORT: "8001"
+      ASSISTANT_PORT: "8000"
+      TEST_USERNAME: default123
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Log in to Auth API
+        env:
+          TEST_PASSWORD: ${{ secrets.CAPSTONE_TEST_PASSWORD }}
+        run: |
+          RESPONSE=$(curl --fail-with-body \
+            -X POST \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"username\": \"${TEST_USERNAME}\",
+              \"password\": \"${TEST_PASSWORD}\"
+            }" \
+            "http://${MAC_TAILSCALE_HOST}:${AUTH_PORT}/login")
+
+          TOKEN=$(echo "$RESPONSE" | jq -r '.access_token // .token')
+
+          if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
+            echo "Login response did not contain a token:"
+            echo "$RESPONSE"
+            exit 1
+          fi
+
+          echo "API_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+
+      - name: Verify bearer token
+        run: |
+          curl --fail-with-body \
+            -H "Authorization: Bearer ${API_TOKEN}" \
+            "http://${MAC_TAILSCALE_HOST}:${AUTH_PORT}/verify"
+
+      - name: Analyze code with Assistant API
+        env:
+          CODE_TO_ANALYZE: |
+            def add(a, b):
+                return a + b
+        run: |
+          jq -n --arg code "$CODE_TO_ANALYZE" '{code: $code}' > payload.json
+
+          curl --fail-with-body \
+            -X POST \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${API_TOKEN}" \
+            --data-binary @payload.json \
+            "http://${MAC_TAILSCALE_HOST}:${ASSISTANT_PORT}/analyze"
