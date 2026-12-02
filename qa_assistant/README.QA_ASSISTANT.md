@@ -105,6 +105,35 @@ qa_assistant/
 └── uv.lock
 ```
 
+## VS Code workspace
+
+Open [qa_assistant.code-workspace](./qa_assistant.code-workspace) in VS Code
+using **File > Open Workspace from File**, or run this from the repository root
+if the `code` command is available:
+
+```bash
+code qa_assistant/qa_assistant.code-workspace
+```
+
+The workspace opens `qa_assistant/` as its root, rather than the entire
+repository. When using it:
+
+- A new integrated terminal normally starts in `qa_assistant/`; verify with
+  `pwd` and return to that directory if you have changed it. Terminal settings
+  can override the starting directory.
+- Run this README's commands from that directory. For example, `make tests`
+  uses the assistant's Makefile and `uv run pytest tests` uses its project.
+- Paths relative to the workspace root do not need a `qa_assistant/` prefix:
+  use `src/app.py` or `tests/test_schemas.py`, not
+  `qa_assistant/src/app.py`. Relative paths in a terminal resolve from its
+  current directory, which may change after `cd`.
+- The repository root is the parent directory (`..`), so its files are outside
+  the workspace Explorer. For example, its Makefile is `../Makefile`; it is
+  separate from the assistant's Makefile.
+- For local Python work, run `uv sync` from `qa_assistant/` and select the
+  resulting `.venv` interpreter in VS Code. Configure the assistant's `.env`,
+  not the repository-root `.env`; see **Configuration and deployment** below.
+
 ## Requirements
 
 - Docker with Docker Compose and `make`.
