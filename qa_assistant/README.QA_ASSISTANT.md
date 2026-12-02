@@ -10,6 +10,99 @@ optimal, the pipeline generates and explains tests; otherwise, it returns the
 analysis only. Model responses may vary and generated code should be reviewed
 before use.
 
+## Project structure
+
+The tree below shows the tracked project files, excluding `.gitkeep` placeholders.
+
+```text
+qa_assistant/
+├── .dockerignore
+├── .env.example                         # Assistant configuration template
+├── .gitignore
+├── .python-version
+├── .vscode/
+│   └── settings.json
+├── Dockerfile.test
+├── Makefile
+├── README.QA_ASSISTANT.md
+├── docker-compose.yml
+├── docs/
+│   └── data/
+│       ├── draft_roadmap.md
+│       ├── evaluation_sets/
+│       │   └── reference_cases.csv
+│       ├── project_brief.md
+│       ├── proposals/
+│       │   ├── original_brief.pdf
+│       │   ├── proposal_salar_01.12.md
+│       │   └── proposal_serhat_25.11.md
+│       ├── source_documents/
+│       │   ├── team_context.md
+│       │   └── user_stories.md
+│       └── tabular_data/
+│           ├── bug_history.csv
+│           ├── module_test_map.csv
+│           └── tickets.csv
+├── pyproject.toml
+├── qa_assistant.code-workspace
+├── src/
+│   ├── Dockerfile.streamlit
+│   ├── adapters/                        # Reserved for external service integrations
+│   │   ├── github/
+│   │   ├── jira/
+│   │   └── slack/
+│   ├── agents/                          # Analysis, chat, and test agents
+│   │   ├── analyze_agent.py
+│   │   ├── chat_agent.py
+│   │   ├── explain_agent.py
+│   │   └── generate_agent.py
+│   ├── api/
+│   │   ├── assistant/                   # Assistant API service
+│   │   │   ├── Dockerfile.main
+│   │   │   ├── main.py
+│   │   │   └── requirements.txt
+│   │   └── authentification/            # Authentication API service
+│   │       ├── Dockerfile.auth
+│   │       ├── auth.py
+│   │       └── requirements.txt
+│   ├── app.py                           # Streamlit entry point
+│   ├── core/
+│   │   ├── chains.py
+│   │   ├── llm.py
+│   │   └── schemas.py
+│   ├── memory/
+│   │   └── memory.py
+│   ├── prompts/
+│   │   └── prompts.py
+│   ├── rag/                             # Reserved for retrieval-augmented generation
+│   ├── requirements.txt
+│   ├── streamlit_ui/
+│   │   ├── __init__.py
+│   │   ├── api.py
+│   │   ├── auth.py
+│   │   ├── chat.py
+│   │   ├── features.py
+│   │   ├── history.py
+│   │   └── render.py
+│   └── workflow/                        # Reserved for workflow orchestration
+├── tests/
+│   ├── conftest.py
+│   ├── demo.py
+│   ├── test_assistant_api.py
+│   ├── test_auth_api.py
+│   ├── test_chat_agent.py
+│   ├── test_container_integration.py
+│   ├── test_full_pipeline.py
+│   ├── test_history_timestamps.py
+│   ├── test_input_validation.py
+│   ├── test_persistence.py
+│   ├── test_prompts.py
+│   ├── test_schemas.py
+│   ├── test_service_auth.py
+│   └── test_streamlit_app.py
+└── uv.lock
+```
+
 ## Requirements
 
 - Docker with Docker Compose and `make`.
