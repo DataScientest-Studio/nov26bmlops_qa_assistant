@@ -1,0 +1,29 @@
+name: QA Assistant CI
+on:
+  push:
+    paths-ignore:
+      - "sut/**"
+      - "archive/**"
+      - ".github/workflows/sut-ci.yml"
+  pull_request:
+    paths-ignore:
+      - "sut/**"
+      - "archive/**"
+      - ".github/workflows/sut-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  assistant:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.10.9"
+      - run: uv sync --frozen
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync ruff format --check .
+      # Simulated providers only: this job holds no credentials and never calls a live service.
+      - run: uv run --no-sync pytest -q --cov

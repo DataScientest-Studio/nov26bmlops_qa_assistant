@@ -1,8 +1,20 @@
-name: Demo tests
-on: [push, pull_request]
+name: TaxiFare tests
+on:
+  push:
+    paths:
+      - "sut/taxifare/**"
+      - ".github/workflows/sut-ci.yml"
+  pull_request:
+    paths:
+      - "sut/taxifare/**"
+      - ".github/workflows/sut-ci.yml"
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sut/taxifare
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
