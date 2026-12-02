@@ -122,6 +122,8 @@ RUN_LLM_CONTAINER_TESTS=true make tests
 
 These live tests call the provider and may incur costs. For local Python tests,
 install the project dependencies with `uv sync`, then run `uv run pytest tests`.
+CI runs these tests separately from the TaxiFare suite, using this project's
+Python 3.13 environment. Container and live LLM tests remain disabled in CI.
 
 ### Manual API smoke test
 
