@@ -11,11 +11,11 @@ jobs:
 
     env:
       # Select the correct machine secrets based on the person triggering the action
-      API_HOST_OWNER: ${{ github.actor == 'serhatgemici' && 'serhat' || 'salar' }}
+      API_HOST_OWNER: ${{ github.actor == 'serhatgemici' && 'serhat' || github.actor == 'salarhp' && 'salar' || 'unsupported' }}
 
-      TS_HOST: ${{ secrets[format('{0}_TS_HOST', github.actor == 'serhatgemici' && 'SERHAT' || 'SALAR')] }}
-      TS_OAUTH_CLIENT_ID: ${{ secrets[format('{0}_TS_OAUTH_CLIENT_ID', github.actor == 'serhatgemici' && 'SERHAT' || 'SALAR')] }}
-      TS_OAUTH_SECRET: ${{ secrets[format('{0}_TS_OAUTH_SECRET', github.actor == 'serhatgemici' && 'SERHAT' || 'SALAR')] }}
+      TS_HOST: ${{ secrets[format('{0}_TS_HOST', github.actor == 'serhatgemici' && 'SERHAT' || github.actor == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
+      TS_OAUTH_CLIENT_ID: ${{ secrets[format('{0}_TS_OAUTH_CLIENT_ID', github.actor == 'serhatgemici' && 'SERHAT' || github.actor == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
+      TS_OAUTH_SECRET: ${{ secrets[format('{0}_TS_OAUTH_SECRET', github.actor == 'serhatgemici' && 'SERHAT' || github.actor == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
 
       AUTH_PORT: "8001"
       ASSISTANT_PORT: "8000"
@@ -27,6 +27,11 @@ jobs:
 
       - name: Validate selected API host owner
         run: |
+          if [ "$API_HOST_OWNER" = "unsupported" ]; then
+            echo "Unsupported actor: ${GITHUB_ACTOR}"
+            exit 1
+          fi
+
           if [ -z "$TS_HOST" ] || [ -z "$TS_OAUTH_CLIENT_ID" ] || [ -z "$TS_OAUTH_SECRET" ]; then
             echo "Missing Tailscale/API secrets for actor: ${GITHUB_ACTOR}"
             echo "Selected API host owner: ${API_HOST_OWNER}"
