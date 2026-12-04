@@ -1,4 +1,4 @@
-name: PR API integration tests
+name: TailScale connection test
 
 on:
   pull_request:
