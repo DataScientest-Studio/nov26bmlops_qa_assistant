@@ -5,3 +5,7 @@
 - [Serhat] Created [QA_Assistant_POC](https://github.com/serhatgemici/QA_Assistant_POC) repo.
 - [Serhat] Added Salar as contributor to both repos.
 - [Serhat] Added draft_roadmap, original project brief, and proposals into docs directory.
+- [Serhat] Project structure finalised, final selection been merged to main.
+- [Serhat] Connection to local api clarified, a test workflow using tailscale implemented.
+- [Serhat] Project moved to new Liora repo
+- [Serhat] workflows, secrets tested, test workflow been parametrised, new secrets created accordingly.
