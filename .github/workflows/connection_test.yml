@@ -13,9 +13,9 @@ jobs:
       # Select the correct machine secrets based on the person triggering the action
       API_HOST_OWNER: ${{ github.actor == 'serhatgemici' && 'serhat' || 'salar' }}
 
-      TS_HOST: ${{ env.API_HOST_OWNER == 'serhat' && secrets.SERHAT_TS_HOST || secrets.SALAR_TS_HOST }}
-      TS_OAUTH_CLIENT_ID: ${{ env.API_HOST_OWNER == 'serhat' && secrets.SERHAT_TS_OAUTH_CLIENT_ID || secrets.SALAR_TS_OAUTH_CLIENT_ID }}
-      TS_OAUTH_SECRET: ${{ env.API_HOST_OWNER == 'serhat' && secrets.SERHAT_TS_OAUTH_SECRET || secrets.SALAR_TS_OAUTH_SECRET }}
+      TS_HOST: ${{ secrets[format('{0}_TS_HOST', github.actor == 'serhatgemici' && 'SERHAT' || 'SALAR')] }}
+      TS_OAUTH_CLIENT_ID: ${{ secrets[format('{0}_TS_OAUTH_CLIENT_ID', github.actor == 'serhatgemici' && 'SERHAT' || 'SALAR')] }}
+      TS_OAUTH_SECRET: ${{ secrets[format('{0}_TS_OAUTH_SECRET', github.actor == 'serhatgemici' && 'SERHAT' || 'SALAR')] }}
 
       AUTH_PORT: "8001"
       ASSISTANT_PORT: "8000"
