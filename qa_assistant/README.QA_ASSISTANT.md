@@ -275,9 +275,9 @@ install the project dependencies with `uv sync`, then run `uv run pytest tests`.
 CI runs these tests separately from the TaxiFare suite, using this project's
 Python 3.13 environment. Container and live LLM tests remain disabled in CI.
 
-### PR API integration test
+### TailScale connection test
 
-The [PR API integration workflow](../.github/workflows/connection_test.yml)
+The [TailScale connection test](../.github/workflows/tailscale_connection_test.yml)
 runs on pull requests targeting `main`. It connects to a contributor's
 running services over Tailscale, logs in, verifies the token, and calls the
 assistant's `/analyze` endpoint. The workflow selects the host using
