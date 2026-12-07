@@ -5,7 +5,7 @@ on:
     types: [created]
 
 permissions:
-  pull-requests: read
+  pull-requests: write
   statuses: write
 
 concurrency:
@@ -52,6 +52,33 @@ jobs:
             -f state=pending -f context=tailscale-api-test \
             -f description="API test is running" \
             -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > /dev/null
+
+      - name: Show progress in PR
+        env:
+          PR_SHA: ${{ steps.pr.outputs.sha }}
+        run: |
+          BODY=$(cat <<EOF
+          <!-- tailscale-api-test -->
+          ### API connection test: in progress
+
+          Testing commit \`${PR_SHA:0:7}\`.
+
+          [View workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})
+          EOF
+          )
+          COMMENT_ID=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- tailscale-api-test -->"))) | .id' \
+            | tail -n 1)
+          if [ -n "$COMMENT_ID" ]; then
+            gh api --method PATCH \
+              "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
+              -f body="$BODY" > /dev/null
+          else
+            gh api --method POST \
+              "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -f body="$BODY" > /dev/null
+          fi
 
       - name: Validate selected API host owner
         run: |
@@ -118,3 +145,41 @@ jobs:
             -f state="$STATE" -f context=tailscale-api-test \
             -f description="API test ${STATE}" \
             -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > /dev/null
+
+      - name: Show final result in PR
+        if: ${{ always() && steps.pr.outputs.sha != '' }}
+        env:
+          PR_SHA: ${{ steps.pr.outputs.sha }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ "$JOB_STATUS" = "success" ]; then
+            TITLE="passed"
+            DETAILS="The API connection check completed successfully."
+          else
+            TITLE="failed"
+            DETAILS="The API connection check failed. See the workflow run for the failing step."
+          fi
+          BODY=$(cat <<EOF
+          <!-- tailscale-api-test -->
+          ### API connection test: ${TITLE}
+
+          ${DETAILS}
+
+          Tested commit \`${PR_SHA:0:7}\`.
+
+          [View workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})
+          EOF
+          )
+          COMMENT_ID=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- tailscale-api-test -->"))) | .id' \
+            | tail -n 1)
+          if [ -n "$COMMENT_ID" ]; then
+            gh api --method PATCH \
+              "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
+              -f body="$BODY" > /dev/null
+          else
+            gh api --method POST \
+              "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -f body="$BODY" > /dev/null
+          fi
