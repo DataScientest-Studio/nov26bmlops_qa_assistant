@@ -1,9 +1,9 @@
 # Makefile
 
-.PHONY: up down build rebuild logs test tests requirements
+.PHONY: up down build rebuild logs tests requirements
 
 up:
-	docker compose up -d auth main streamlit
+	docker compose up -d auth assistant streamlit
 
 down:
 	docker compose down
@@ -20,13 +20,13 @@ logs:
 	docker compose logs -f --tail=50
 
 tests:
-	docker compose up -d --build auth main
+	docker compose up -d --build auth assistant
 	docker compose run --build --rm tests
-	docker compose stop auth main
+	docker compose stop auth assistant
 
 # Regenerate each service requirements.txt from pyproject.toml (uv.lock versions)
 requirements:
 	uv lock
-	uv export --frozen --no-default-groups --group auth --no-hashes --no-emit-project -o src/api/authentification/requirements.txt
-	uv export --frozen --no-default-groups --group assistant --no-hashes --no-emit-project -o src/api/assistant/requirements.txt
-	uv export --frozen --no-default-groups --group streamlit --no-hashes --no-emit-project -o src/requirements.txt
+	uv export --frozen --no-default-groups --group auth --no-hashes --no-emit-project -o backend/api/authentication_api/requirements.txt
+	uv export --frozen --no-default-groups --group assistant --no-hashes --no-emit-project -o backend/api/assistant_api/requirements.txt
+	uv export --frozen --no-default-groups --group streamlit --no-hashes --no-emit-project -o frontend/requirements.txt
