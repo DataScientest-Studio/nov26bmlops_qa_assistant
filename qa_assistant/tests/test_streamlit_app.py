@@ -9,7 +9,7 @@ import streamlit_ace
 from streamlit.testing.v1 import AppTest
 
 
-APP_PATH = str(Path(__file__).resolve().parents[1] / "src" / "app.py")
+APP_PATH = str(Path(__file__).resolve().parents[1] / "frontend" / "app.py")
 
 
 class Response:

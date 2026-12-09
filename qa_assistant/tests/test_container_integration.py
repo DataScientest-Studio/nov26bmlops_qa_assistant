@@ -7,7 +7,7 @@ import requests
 
 RUN_CONTAINER_TESTS = os.getenv("RUN_CONTAINER_TESTS") == "true"
 AUTH_URL = os.getenv("AUTH_URL", "http://auth:8001")
-API_URL = os.getenv("API_URL", "http://main:8000")
+API_URL = os.getenv("API_URL", "http://assistant:8000")
 
 
 pytestmark = pytest.mark.skipif(
