@@ -1,0 +1,46 @@
+# LiteLLM configuration for the QA assistant RAG infrastructure.
+
+model_list:
+  - model_name: groq-gpt-oss
+    litellm_params:
+      model: groq/openai/gpt-oss-20b
+      api_key: os.environ/GROQ_API_KEY
+      reasoning_effort: low
+
+  - model_name: groq-gpt-oss-120b
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: os.environ/GROQ_API_KEY
+      reasoning_effort: low
+
+  - model_name: local-embeddings
+    litellm_params:
+      model: openai/BAAI/bge-small-en-v1.5
+      api_key: os.environ/GROQ_API_KEY
+      api_base: "http://tei-embeddings:80"
+      custom_llm_provider: openai
+      timeout: 60
+
+litellm_settings:
+  cache: true
+  cache_params:
+    type: "redis"
+    url: "redis://redis:6379"
+    ttl: 1800
+    supported_call_types:
+      - completion
+      - chat_completion
+      - embedding
+      - acompletion
+      - aembedding
+  success_callback: ["langsmith"]
+  failure_callback: ["langsmith"]
+
+prompt_injection_params:
+  heuristics_check: true
+  similarity_check: false
+  vector_db_check: false
+
+router_settings:
+  fallbacks:
+    - "groq-gpt-oss": ["groq-gpt-oss-120b"]

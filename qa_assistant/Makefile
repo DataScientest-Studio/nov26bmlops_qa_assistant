@@ -1,31 +1,64 @@
 # Makefile
 
-.PHONY: up down build rebuild logs tests requirements
+.PHONY: help up down build rebuild logs tests requirements
+
+.DEFAULT_GOAL := up
+
+define show_urls
+	@printf '%s\n' '' \
+		'✅ Services started. Available URLs:' \
+		'   Streamlit:        http://localhost:8501' \
+		'   Assistant API:    http://localhost:8000/docs' \
+		'   Authentication:   http://localhost:8001/docs' \
+		'   LiteLLM:          http://localhost:4000' \
+		'   Meilisearch:      http://localhost:7700' \
+		'   TEI and Redis are available only inside the Docker network.'
+endef
+
+help:
+	@printf '%s\n' \
+		'🚕 QA Assistant commands:' \
+		'   make up            Start services and show URLs' \
+		'   make down          Stop services (keep volumes)' \
+		'   make build         Build service images' \
+		'   make rebuild       Stop, build, and start services' \
+		'   make logs          Follow service logs' \
+		'   make tests         Build and run tests' \
+		'   make requirements  Regenerate service requirements'
 
 up:
+	@echo "🚀 Starting QA Assistant services..."
 	docker compose up -d auth assistant streamlit
+	$(show_urls)
 
 down:
+	@echo "⏹️  Stopping QA Assistant services..."
 	docker compose down
 
 build:
+	@echo "🏗️  Building service images..."
 	docker compose build
 
 rebuild:
+	@echo "🔄 Rebuilding QA Assistant services..."
 	docker compose down
 	docker compose build
 	docker compose up -d
+	$(show_urls)
 
 logs:
+	@echo "📄 Following service logs..."
 	docker compose logs -f --tail=50
 
 tests:
+	@echo "🧪 Running tests..."
 	docker compose up -d --build auth assistant
 	docker compose run --build --rm tests
 	docker compose stop auth assistant
 
 # Regenerate each service requirements.txt from pyproject.toml (uv.lock versions)
 requirements:
+	@echo "📦 Regenerating service requirements..."
 	uv lock
 	uv export --frozen --no-default-groups --group auth --no-hashes --no-emit-project -o backend/api/authentication_api/requirements.txt
 	uv export --frozen --no-default-groups --group assistant --no-hashes --no-emit-project -o backend/api/assistant_api/requirements.txt

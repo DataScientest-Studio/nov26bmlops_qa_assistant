@@ -83,11 +83,18 @@ the template inside `qa_assistant/` for the assistant.
 
    ```dotenv
    GROQ_API_KEY=<your_groq_api_key>
+   LITELLM_MODEL=groq-gpt-oss
+   PROXY_KEY=<your_local_litellm_master_key>
+   MEILI_KEY=<your_local_meilisearch_master_key>
+   EMBED_DIM=384
    CHAT_MODEL=groq:openai/gpt-oss-120b
    LANGSMITH_TRACING=false
    ```
 
    Remove or comment out the unused placeholder lines from `.env.example`.
+   `CHAT_MODEL` is used for direct provider calls outside Docker. Inside
+   Docker Compose, `LITELLM_MODEL` selects a model name from LiteLLM's
+   `litellm/config.yaml`.
    `CHAT_MODEL` is optional and defaults to the value shown above. To enable
    LangSmith tracing, set `LANGSMITH_TRACING=true` and configure
    `LANGSMITH_API_KEY` and, if needed, `LANGSMITH_ENDPOINT` and
@@ -149,10 +156,11 @@ the assistant; review and run them separately.
 
 | Command             | Purpose                                                                             |
 | ------------------- | ----------------------------------------------------------------------------------- |
+| `make help`         | Show available commands.                                                            |
 | `make build`        | Build service images.                                                               |
-| `make up`           | Start the authentication, assistant, and Streamlit services.                        |
+| `make up`           | Start services and display their local URLs.                                         |
 | `make down`         | Stop and remove the Compose containers and network; retain volumes.                 |
-| `make rebuild`      | Stop, rebuild, and start the services.                                              |
+| `make rebuild`      | Stop, rebuild, and start the services, then display their local URLs.               |
 | `make logs`         | Follow service logs.                                                                |
 | `make tests`        | Build and run the test suite, then stop the auth and assistant services on success. |
 | `make requirements` | Resolve dependencies and regenerate service requirements files.                     |
@@ -160,6 +168,10 @@ the assistant; review and run them separately.
 `make tests` starts the auth and assistant services and stops them after a
 successful run, including if they were already running. A failing run may leave
 them running.
+
+`make up` and `make rebuild` display URLs after Compose starts the services;
+this does not verify that every model request will succeed. TEI and Redis are
+available only within the Docker network.
 
 ## Services and endpoints
 
@@ -180,6 +192,13 @@ All assistant endpoints require `Authorization: Bearer <access_token>`. For
 requests with `session_id`, use the authenticated username; chat requires
 `config.configurable.thread_id` to equal `chat:<username>`. Tokens expire after
 eight hours.
+
+Compose also starts LiteLLM at `4000`, Meilisearch at `7700`, TEI embeddings,
+and Redis. The assistant sends LiteLLM model requests through
+`http://litellm:4000/v1`; LiteLLM uses Groq and local TEI based on
+`litellm/config.yaml`. Meilisearch creates the `qa_rag` index with
+384-dimension user-provided embeddings. RAG ingest and retrieval endpoints are
+not implemented by this infrastructure layer yet.
 
 Before model calls, invalid Python syntax returns HTTP 422; test generation
 requires a function or named lambda, test explanation requires a pytest test,
