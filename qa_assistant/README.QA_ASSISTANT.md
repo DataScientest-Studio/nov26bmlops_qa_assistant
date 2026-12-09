@@ -12,96 +12,21 @@ before use.
 
 ## Project structure
 
-The tree below shows the project structure, excluding `.gitkeep` placeholders.
+The active application is organized as follows:
 
 ```text
 qa_assistant/
-├── .dockerignore
-├── .env.example                         # Assistant configuration template
-├── .gitignore
-├── .python-version
-├── .vscode/
-│   └── settings.json
+├── backend/
+│   ├── adapters/
+│   ├── api/
+│   │   ├── assistant_api/       # Routes, agents, schemas, prompts and memory
+│   │   └── authentication_api/  # Authentication routes and state
+├── frontend/                    # Streamlit app and UI modules
+├── tests/
+├── docker-compose.yml
 ├── Dockerfile.test
 ├── Makefile
-├── README.QA_ASSISTANT.md
-├── docker-compose.yml
-├── docs/
-│   └── data/
-│       ├── draft_roadmap.md
-│       ├── evaluation_sets/
-│       │   └── reference_cases.csv
-│       ├── project_brief.md
-│       ├── proposals/
-│       │   ├── original_brief.pdf
-│       │   ├── proposal_salar_01.12.md
-│       │   └── proposal_serhat_25.11.md
-│       ├── source_documents/
-│       │   ├── team_context.md
-│       │   └── user_stories.md
-│       └── tabular_data/
-│           ├── bug_history.csv
-│           ├── module_test_map.csv
-│           └── tickets.csv
-├── evaluation/                          # Reserved for evaluation scripts and results
-├── monitoring/                          # Reserved for monitoring configuration
 ├── pyproject.toml
-├── qa_assistant.code-workspace
-├── src/
-│   ├── Dockerfile.streamlit
-│   ├── adapters/                        # Reserved for external service integrations
-│   │   ├── github/
-│   │   ├── jira/
-│   │   └── slack/
-│   ├── agents/                          # Analysis, chat, and test agents
-│   │   ├── analyze_agent.py
-│   │   ├── chat_agent.py
-│   │   ├── explain_agent.py
-│   │   └── generate_agent.py
-│   ├── api/
-│   │   ├── assistant/                   # Assistant API service
-│   │   │   ├── Dockerfile.main
-│   │   │   ├── main.py
-│   │   │   └── requirements.txt
-│   │   └── authentification/            # Authentication API service
-│   │       ├── Dockerfile.auth
-│   │       ├── auth.py
-│   │       └── requirements.txt
-│   ├── app.py                           # Streamlit entry point
-│   ├── core/
-│   │   ├── chains.py
-│   │   ├── llm.py
-│   │   └── schemas.py
-│   ├── memory/
-│   │   └── memory.py
-│   ├── prompts/
-│   │   └── prompts.py
-│   ├── rag/                             # Reserved for retrieval-augmented generation
-│   ├── requirements.txt
-│   ├── streamlit_ui/
-│   │   ├── __init__.py
-│   │   ├── api.py
-│   │   ├── auth.py
-│   │   ├── chat.py
-│   │   ├── features.py
-│   │   ├── history.py
-│   │   └── render.py
-│   └── workflow/                        # Reserved for workflow orchestration
-├── tests/
-│   ├── conftest.py
-│   ├── demo.py
-│   ├── test_assistant_api.py
-│   ├── test_auth_api.py
-│   ├── test_chat_agent.py
-│   ├── test_container_integration.py
-│   ├── test_full_pipeline.py
-│   ├── test_history_timestamps.py
-│   ├── test_input_validation.py
-│   ├── test_persistence.py
-│   ├── test_prompts.py
-│   ├── test_schemas.py
-│   ├── test_service_auth.py
-│   └── test_streamlit_app.py
 └── uv.lock
 ```
 
@@ -124,8 +49,8 @@ repository. When using it:
 - Run this README's commands from that directory. For example, `make tests`
   uses the assistant's Makefile and `uv run pytest tests` uses its project.
 - Paths relative to the workspace root do not need a `qa_assistant/` prefix:
-  use `src/app.py` or `tests/test_schemas.py`, not
-  `qa_assistant/src/app.py`. Relative paths in a terminal resolve from its
+  use `frontend/app.py` or `tests/test_schemas.py`, not
+  `qa_assistant/frontend/app.py`. Relative paths in a terminal resolve from its
   current directory, which may change after `cd`.
 - The repository root is the parent directory (`..`), so its files are outside
   the workspace Explorer. For example, its Makefile is `../Makefile`; it is
@@ -193,11 +118,18 @@ the template inside `qa_assistant/` for the assistant.
 After changing `.env`, recreate the services to apply the new configuration:
 
 ```bash
-docker compose up -d --force-recreate auth main streamlit
+docker compose up -d --force-recreate auth assistant streamlit
 ```
 
 Recreating auth invalidates active tokens; sign in again. Persistent data is
 retained in Docker volumes.
+
+Compose runs `backend.api.authentication_api.main:app` and
+`backend.api.assistant_api.main:app`, both with separate endpoint routers.
+The Dockerfiles use generated requirements files under `backend/` and `frontend/`;
+regenerate them with `make requirements` after changing dependencies.
+Checkpoints created before the backend migration may contain old schema paths
+and are not supported by the new layout.
 
 ## Using the assistant
 
@@ -427,7 +359,7 @@ invalidates active tokens, so users must sign in again. Outside Docker, user
 and checkpoint stores remain in memory unless `AUTH_DATABASE_PATH` and
 `CHECKPOINT_DATABASE_PATH` point to SQLite files in existing directories.
 
-The Streamlit entry point is `src/app.py`; UI modules are in `src/streamlit_ui/`.
+The Streamlit entry point is `frontend/app.py`; UI modules are in `frontend/streamlit_ui/`.
 Editor inputs remain available while navigating within a session; **Clear**
 empties the current editor without removing its result.
 
