@@ -11,6 +11,9 @@ from src.agents.chat_agent import chat_agent
 from src.agents.analyze_agent import analyze_agent
 from src.agents.generate_agent import generate_agent
 from src.agents.explain_agent import explain_agent
+from src.api.assistant.review_routes import build_router
+from src.observability.http import configure_logging, instrument
+from src.observability.metrics import metrics
 from src.memory.memory import alice_config, bob_config, charlie_config, pipeline_history
 from src.core.schemas import (
     CodeAnalysisRequest,
@@ -31,6 +34,9 @@ app = FastAPI(
     description="API for interacting with the assistant",
     version="1.0.0",
 )
+
+configure_logging()
+instrument(app, metrics)
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -77,6 +83,9 @@ def get_current_user(
     ):
         raise HTTPException(status_code=502, detail="Invalid authentication response")
     return payload["username"]
+
+
+app.include_router(build_router(get_current_user))
 
 
 def check_session(session_id: str, user: str) -> None:
