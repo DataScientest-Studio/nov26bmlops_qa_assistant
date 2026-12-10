@@ -35,8 +35,18 @@ services:
     environment:
       AUTH_URL: "http://auth:8001"
       CHECKPOINT_DATABASE_PATH: "/data/checkpoints.sqlite3"
+      WORKFLOW_DATABASE_PATH: "/data/workflow.sqlite3"
+      SUT_CHECKOUT_PATH: "/sut"
+      CATALOGUE_PATH: "/catalogue"
+      SUT_REVISION: "${SUT_REVISION:-}"
+      MAINTAINERS: "${MAINTAINERS:-}"
     volumes:
       - history_data:/data
+      # Only what the workflow may read; held-out evaluation data is not mounted.
+      - ../docs/FUNCTIONAL_SPEC.md:/sut/docs/FUNCTIONAL_SPEC.md:ro
+      - ../tests:/sut/tests:ro
+      - ./docs/data/tabular_data:/catalogue/tabular_data:ro
+      - ./docs/data/source_documents:/catalogue/source_documents:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=3)"]
       interval: 5s
@@ -57,6 +67,18 @@ services:
     environment:
       AUTH_URL: "http://auth:8001"
       API_URL: "http://main:8000"
+    networks:
+      - app_network
+
+  prometheus:
+    profiles:
+      - monitoring
+    image: prom/prometheus:v3.16.0
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
     networks:
       - app_network
 
@@ -86,3 +108,4 @@ networks:
 volumes:
   auth_data:
   history_data:
+  prometheus_data:

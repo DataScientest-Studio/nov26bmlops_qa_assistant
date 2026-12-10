@@ -46,6 +46,20 @@ def test_container_auth_and_history_flow():
     assert requests.post(f"{API_URL}/history", json=payload, headers=headers, timeout=30).status_code == 403
 
 
+def test_container_review_reads_the_mounted_sources():
+    headers = _signup_and_login(f"u{uuid4().hex[:12]}")
+    response = requests.post(
+        f"{API_URL}/reviews", headers=headers, json={"ticket_id": "TX-101"}, timeout=30
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["status"] == "awaiting_assessment"
+    assert [item["section"] for item in body["report"]["citations"]] == ["5.1", "5.2"]
+    assert body["report"]["scope"]["test_files"]
+    metrics = requests.get(f"{API_URL}/metrics", timeout=30)
+    assert 'qa_reviews_total{status="awaiting_assessment"}' in metrics.text
+
+
 @pytest.mark.skipif(os.getenv("RUN_LLM_CONTAINER_TESTS") != "true", reason="Requires a live LLM API key.")
 def test_container_analyze_returns_expected_shape():
     username = f"u{uuid4().hex[:12]}"

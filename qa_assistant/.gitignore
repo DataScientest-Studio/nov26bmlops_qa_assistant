@@ -3,3 +3,4 @@ MIGRATION_REPORT*
 .env
 
 __pycache__
+.data/
