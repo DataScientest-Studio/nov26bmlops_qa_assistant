@@ -105,6 +105,7 @@ packaging==26.3
     # via
     #   langchain-core
     #   langsmith
+prometheus-client==0.26.0
 pydantic==2.13.5
     # via
     #   fastapi
