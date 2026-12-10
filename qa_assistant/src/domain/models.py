@@ -1,0 +1,146 @@
+"""Domain model of a ticket review."""
+
+from enum import StrEnum
+
+from pydantic import BaseModel, Field
+
+
+class Criterion(BaseModel):
+    id: str
+    text: str
+
+
+class Ticket(BaseModel):
+    id: str
+    title: str
+    story: str
+    module: str
+    priority: str
+    status: str
+    criteria: list[Criterion]
+    spec_sections: list[str] = Field(default_factory=list)
+
+
+class ReviewStatus(StrEnum):
+    REQUESTED = "requested"
+    ANALYZING = "analyzing"
+    # Early processing is done; assertions have not been analysed yet.
+    AWAITING_ASSESSMENT = "awaiting_assessment"
+    AWAITING_CLARIFICATION = "awaiting_clarification"
+    AWAITING_CASE_APPROVAL = "awaiting_case_approval"
+    IMPLEMENTING = "implementing"
+    RUNNING_TESTS = "running_tests"
+    AWAITING_CODE_REVIEW = "awaiting_code_review"
+    COMPLETED = "completed"
+    REJECTED = "rejected"
+    BLOCKED = "blocked"
+
+
+S = ReviewStatus
+ALLOWED_TRANSITIONS: dict[ReviewStatus, frozenset[ReviewStatus]] = {
+    S.REQUESTED: frozenset({S.ANALYZING, S.BLOCKED}),
+    S.ANALYZING: frozenset(
+        {
+            S.AWAITING_ASSESSMENT,
+            S.AWAITING_CLARIFICATION,
+            S.AWAITING_CASE_APPROVAL,
+            S.COMPLETED,
+            S.BLOCKED,
+        }
+    ),
+    S.AWAITING_ASSESSMENT: frozenset(
+        {S.AWAITING_CASE_APPROVAL, S.AWAITING_CLARIFICATION, S.COMPLETED, S.BLOCKED}
+    ),
+    S.AWAITING_CLARIFICATION: frozenset({S.AWAITING_CASE_APPROVAL, S.BLOCKED}),
+    S.AWAITING_CASE_APPROVAL: frozenset({S.IMPLEMENTING, S.REJECTED}),
+    S.IMPLEMENTING: frozenset({S.AWAITING_CLARIFICATION, S.RUNNING_TESTS}),
+    S.RUNNING_TESTS: frozenset({S.AWAITING_CODE_REVIEW}),
+    S.AWAITING_CODE_REVIEW: frozenset({S.COMPLETED}),
+    S.BLOCKED: frozenset({S.ANALYZING}),
+    S.COMPLETED: frozenset(),
+    S.REJECTED: frozenset(),
+}
+
+
+class InvalidTransition(Exception):
+    pass
+
+
+def check_transition(current: ReviewStatus, new: ReviewStatus) -> None:
+    if new not in ALLOWED_TRANSITIONS[current]:
+        raise InvalidTransition(f"{current} -> {new} is not allowed")
+
+
+class CoverageStatus(StrEnum):
+    FULLY_COVERED = "fully_covered"
+    PARTIALLY_COVERED = "partially_covered"
+    MISSING = "missing"
+    UNCERTAIN = "uncertain"
+
+
+class CriterionResult(BaseModel):
+    criterion_id: str
+    text: str
+    status: CoverageStatus
+    rationale: str
+    next_action: str
+    question: str | None = None
+
+
+class SpecCitation(BaseModel):
+    document_id: str
+    revision: int
+    content_hash: str
+    section: str
+    heading: str
+    line: int
+    reason: str
+    text: str
+
+
+class ExistingTest(BaseModel):
+    name: str
+    line: int
+
+
+class ExistingTestFile(BaseModel):
+    path: str
+    content_hash: str
+    tests: list[ExistingTest]
+
+
+class InspectedScope(BaseModel):
+    sut_revision: str | None = None
+    test_files: list[ExistingTestFile] = Field(default_factory=list)
+
+
+class Report(BaseModel):
+    version: int = 1
+    mode: str = "simulated"
+    ticket_id: str
+    issue_number: int | None = None
+    title: str | None = None
+    summary: str
+    criteria: list[CriterionResult] = Field(default_factory=list)
+    citations: list[SpecCitation] = Field(default_factory=list)
+    scope: InspectedScope = Field(default_factory=InspectedScope)
+    notes: list[str] = Field(default_factory=list)
+
+
+class ReviewEvent(BaseModel):
+    from_status: ReviewStatus | None
+    to_status: ReviewStatus
+    reason: str
+    at: str
+
+
+class Review(BaseModel):
+    id: str
+    ticket_id: str
+    issue_number: int | None
+    status: ReviewStatus
+    requested_by: str
+    created_at: str
+    updated_at: str
+    report: Report | None = None
+    events: list[ReviewEvent] = Field(default_factory=list)

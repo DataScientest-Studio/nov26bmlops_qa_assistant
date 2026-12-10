@@ -1,0 +1,67 @@
+"""Hold-out guardrail and checks against the real catalogue files."""
+
+import dataclasses
+
+import pytest
+
+from src.core.settings import ASSISTANT_ROOT, Settings
+from src.core.sources import SourceNotAllowed, SourceReader
+from src.workflow.ambiguity import clarification_question
+from src.workflow.factory import build_services
+
+HELD_OUT = ASSISTANT_ROOT / "docs" / "data" / "evaluation_sets" / "reference_cases.csv"
+SPEC = ASSISTANT_ROOT.parent / "docs" / "FUNCTIONAL_SPEC.md"
+needs_repository = pytest.mark.skipif(
+    not SPEC.is_file(), reason="needs the full repository checkout"
+)
+
+
+def test_reader_refuses_everything_outside_the_allowlist(tmp_path):
+    allowed = tmp_path / "allowed"
+    (allowed / "evaluation_sets").mkdir(parents=True)
+    (allowed / "evaluation_sets" / "cases.csv").write_text("x")
+    (tmp_path / "secret.txt").write_text("x")
+    (allowed / "link.txt").symlink_to(tmp_path / "secret.txt")
+    reader = SourceReader([allowed])
+
+    for path in (
+        tmp_path / "secret.txt",
+        allowed / ".." / "secret.txt",
+        allowed / "link.txt",
+        allowed / "evaluation_sets" / "cases.csv",
+    ):
+        with pytest.raises(SourceNotAllowed):
+            reader.read_text(path)
+
+
+@needs_repository
+def test_workflow_cannot_read_held_out_data(tmp_path):
+    settings = dataclasses.replace(
+        Settings.from_env({}), database_path=tmp_path / "db.sqlite3"
+    )
+    services = build_services(settings)
+
+    with pytest.raises(SourceNotAllowed):
+        services.tickets._reader.read_text(HELD_OUT)
+    for ticket in services.tickets.all():
+        review, _ = services.reviews.request_review(ticket.id, "alice")
+        assert "REF-0" not in review.model_dump_json()
+
+
+@needs_repository
+def test_catalogue_is_read_completely(tmp_path):
+    settings = dataclasses.replace(
+        Settings.from_env({}), database_path=tmp_path / "db.sqlite3"
+    )
+    tickets = {item.id: item for item in build_services(settings).tickets.all()}
+
+    assert sorted(tickets) == [f"TX-{number}" for number in range(101, 112)]
+    assert tickets["TX-101"].spec_sections == ["5.1", "5.2"]
+    assert len(tickets["TX-101"].criteria) == 5
+    flagged = [
+        criterion.id
+        for ticket in tickets.values()
+        for criterion in ticket.criteria
+        if clarification_question(criterion.text)
+    ]
+    assert sorted(flagged) == ["AC-109-1", "AC-110-1", "AC-111-1"]
