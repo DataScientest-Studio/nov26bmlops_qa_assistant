@@ -10,6 +10,9 @@ optimal, the pipeline generates and explains tests; otherwise, it returns the
 analysis only. Model responses may vary and generated code should be reviewed
 before use.
 
+It also runs the first part of a ticket review for the TaxiFare platform (see
+**Ticket review**), manages versioned documents, and records baseline metrics.
+
 ## Project structure
 
 The tree below shows the project structure, excluding `.gitkeep` placeholders.
@@ -44,15 +47,18 @@ qa_assistant/
 │           ├── module_test_map.csv
 │           └── tickets.csv
 ├── evaluation/                          # Reserved for evaluation scripts and results
-├── monitoring/                          # Reserved for monitoring configuration
+├── monitoring/
+│   └── prometheus.yml                   # Scrape configuration
 ├── pyproject.toml
 ├── qa_assistant.code-workspace
 ├── src/
 │   ├── Dockerfile.streamlit
-│   ├── adapters/                        # Reserved for external service integrations
-│   │   ├── github/
-│   │   ├── jira/
-│   │   └── slack/
+│   ├── adapters/                        # External service integrations
+│   │   ├── catalogue/                   # Tickets from the catalogue files
+│   │   │   └── tickets.py
+│   │   ├── github/                      # Reserved
+│   │   ├── jira/                        # Reserved
+│   │   └── slack/                       # Reserved
 │   ├── agents/                          # Analysis, chat, and test agents
 │   │   ├── analyze_agent.py
 │   │   ├── chat_agent.py
@@ -62,7 +68,8 @@ qa_assistant/
 │   │   ├── assistant/                   # Assistant API service
 │   │   │   ├── Dockerfile.main
 │   │   │   ├── main.py
-│   │   │   └── requirements.txt
+│   │   │   ├── requirements.txt
+│   │   │   └── review_routes.py     # Tickets, reviews, documents, metrics
 │   │   └── authentification/            # Authentication API service
 │   │       ├── Dockerfile.auth
 │   │       ├── auth.py
@@ -71,13 +78,25 @@ qa_assistant/
 │   ├── core/
 │   │   ├── chains.py
 │   │   ├── llm.py
-│   │   └── schemas.py
+│   │   ├── schemas.py
+│   │   ├── settings.py
+│   │   └── sources.py                   # Allowlisted file access
+│   ├── domain/
+│   │   └── models.py                    # Tickets, review states, reports
 │   ├── memory/
 │   │   └── memory.py
+│   ├── observability/                   # Request and model metrics
+│   │   ├── http.py
+│   │   ├── llm.py
+│   │   └── metrics.py
 │   ├── prompts/
 │   │   └── prompts.py
 │   ├── rag/                             # Reserved for retrieval-augmented generation
 │   ├── requirements.txt
+│   ├── store/                           # SQLite: reviews and documents
+│   │   ├── database.py
+│   │   ├── documents.py
+│   │   └── reviews.py
 │   ├── streamlit_ui/
 │   │   ├── __init__.py
 │   │   ├── api.py
@@ -85,8 +104,16 @@ qa_assistant/
 │   │   ├── chat.py
 │   │   ├── features.py
 │   │   ├── history.py
-│   │   └── render.py
-│   └── workflow/                        # Reserved for workflow orchestration
+│   │   ├── monitoring.py
+│   │   ├── render.py
+│   │   └── reviews.py
+│   └── workflow/                        # Ticket review workflow
+│       ├── ambiguity.py
+│       ├── demo.py
+│       ├── factory.py
+│       ├── inventory.py
+│       ├── service.py
+│       └── spec.py
 ├── tests/
 │   ├── conftest.py
 │   ├── demo.py
@@ -94,14 +121,21 @@ qa_assistant/
 │   ├── test_auth_api.py
 │   ├── test_chat_agent.py
 │   ├── test_container_integration.py
+│   ├── test_documents.py
 │   ├── test_full_pipeline.py
 │   ├── test_history_timestamps.py
 │   ├── test_input_validation.py
+│   ├── test_monitoring.py
 │   ├── test_persistence.py
 │   ├── test_prompts.py
+│   ├── test_review_api.py
+│   ├── test_review_workflow.py
 │   ├── test_schemas.py
 │   ├── test_service_auth.py
-│   └── test_streamlit_app.py
+│   ├── test_sources.py
+│   ├── test_streamlit_app.py
+│   ├── test_streamlit_review.py
+│   └── workflow_fixtures.py
 └── uv.lock
 ```
 
@@ -213,6 +247,65 @@ analysis marks code without one as optimal, the pipeline returns HTTP 422
 instead of generating a test. Generated tests are returned as text, not run by
 the assistant; review and run them separately.
 
+## Ticket review
+
+**Ticket review** in the sidebar, or `POST /reviews`, prepares a review of one
+catalogue ticket:
+
+1. reads the ticket and its acceptance criteria;
+2. cites the sections of `../docs/FUNCTIONAL_SPEC.md` named by the ticket, with
+   the stored document revision;
+3. lists the existing tests in `../tests` without running them;
+4. asks a question for a criterion without a measurable target.
+
+The tracker is **simulated**: tickets come from `docs/data/`, not from GitHub.
+**Coverage is not assessed yet**, so every criterion is `uncertain`. No test is
+generated or run, and no model is called.
+
+| Resulting status         | Meaning                                                   |
+| ------------------------ | --------------------------------------------------------- |
+| `awaiting_assessment`    | Inputs are prepared; assertions still have to be analyzed. |
+| `awaiting_clarification` | At least one criterion needs an answer.                   |
+| `blocked`                | Unknown ticket, or a required source is unavailable.      |
+
+Ambiguity detection uses a short phrase list; a criterion without a question is
+not thereby proven to be clear. Send an `Idempotency-Key` header to make a
+repeated `POST /reviews` return the same review.
+
+Try it without Docker, a server or a model key:
+
+```bash
+make demo   # TX-101 (clear), TX-109 (ambiguous), TX-999 (unknown)
+```
+
+The workflow can read only the specification, `../tests`, and the
+`tabular_data/` and `source_documents/` catalogue folders. Held-out evaluation
+data is refused and is not mounted into the container.
+
+## Documents
+
+Documents have immutable revisions: an edit adds a revision, a delete hides the
+document but keeps its revisions, and every change is written to an append-only
+audit log. Only the usernames in `MAINTAINERS` may add, edit or delete; any
+signed-in user may read. Deleting the specification blocks new reviews. For the
+specification, reviews cite the revision that matches the file in the checkout,
+so an edit made through the API does not change what a review cites.
+
+## Monitoring
+
+The assistant API counts requests, latency, model calls, tokens and review
+outcomes. See them on the **Monitoring** page, at `GET /monitoring/summary`, or
+in Prometheus format at `GET /metrics` (no token required; counts only).
+
+```bash
+make monitoring   # Prometheus on http://localhost:9090
+```
+
+The counters of the API restart from zero with it; Prometheus keeps the history
+in the `prometheus_data` volume. Cost is estimated only when
+`LLM_INPUT_COST_PER_MTOK` and `LLM_OUTPUT_COST_PER_MTOK` are set in `.env`;
+otherwise it is shown as unknown.
+
 ## Makefile commands
 
 | Command             | Purpose                                                                             |
@@ -224,6 +317,8 @@ the assistant; review and run them separately.
 | `make logs`         | Follow service logs.                                                                |
 | `make tests`        | Build and run the test suite, then stop the auth and assistant services on success. |
 | `make requirements` | Resolve dependencies and regenerate service requirements files.                     |
+| `make demo`         | Print simulated reviews of three tickets.                                           |
+| `make monitoring`   | Start Prometheus; `make down` also stops it.                                        |
 
 `make tests` starts the auth and assistant services and stops them after a
 successful run, including if they were already running. A failing run may leave
@@ -243,8 +338,16 @@ them running.
 | Assistant | 8000 | `POST /full_pipeline` | Analyze `code` and, if optimal, generate and explain tests.   |
 | Assistant | 8000 | `POST /chat`          | Chat using `message` and a user-specific thread.              |
 | Assistant | 8000 | `POST /history`       | Retrieve a user's history by type.                            |
+| Assistant | 8000 | `GET /tickets`        | List catalogue tickets.                                       |
+| Assistant | 8000 | `POST /reviews`       | Review `ticket_id`, with an optional `issue_number`.          |
+| Assistant | 8000 | `GET /reviews`, `GET /reviews/{id}` | Read reviews and their state changes.           |
+| Assistant | 8000 | `GET`/`POST /documents` | List or add documents.                                      |
+| Assistant | 8000 | `PUT`/`DELETE /documents/{id}` | Add a revision or delete (maintainers).              |
+| Assistant | 8000 | `GET /documents/{id}/revisions`, `GET /audit` | Revisions and audit log.              |
+| Assistant | 8000 | `GET /monitoring/summary`, `GET /metrics` | Metrics.                                  |
 
-All assistant endpoints require `Authorization: Bearer <access_token>`. For
+All assistant endpoints except `GET /metrics` require
+`Authorization: Bearer <access_token>`. For
 requests with `session_id`, use the authenticated username; chat requires
 `config.configurable.thread_id` to equal `chat:<username>`. Tokens expire after
 eight hours.
@@ -426,6 +529,13 @@ Sessions remain in memory and are not shared between workers. Restarting auth
 invalidates active tokens, so users must sign in again. Outside Docker, user
 and checkpoint stores remain in memory unless `AUTH_DATABASE_PATH` and
 `CHECKPOINT_DATABASE_PATH` point to SQLite files in existing directories.
+
+Reviews and documents are stored in SQLite: `workflow.sqlite3` in the
+`history_data` volume, or `.data/workflow.sqlite3` outside Docker
+(`WORKFLOW_DATABASE_PATH`). `SUT_CHECKOUT_PATH` and `CATALOGUE_PATH` locate the
+platform checkout and the catalogue. `make` records the current commit in
+reports through `SUT_REVISION`; uncommitted changes are identified by the file
+hashes in the report.
 
 The Streamlit entry point is `src/app.py`; UI modules are in `src/streamlit_ui/`.
 Editor inputs remain available while navigating within a session; **Clear**
