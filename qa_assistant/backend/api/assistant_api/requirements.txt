@@ -14,6 +14,8 @@ anyio==4.15.1
     #   langsmith
     #   openai
     #   starlette
+camel-converter==6.0.2
+    # via meilisearch
 certifi==2026.7.22
     # via
     #   httpcore
@@ -93,6 +95,7 @@ langgraph-sdk==0.4.5
     # via langgraph
 langsmith==0.14.0
     # via langchain-core
+meilisearch==0.43.0
 openai==3.19.0
     # via langchain-openai
 orjson==3.12.0
@@ -107,6 +110,7 @@ packaging==26.3
     #   langsmith
 pydantic==2.13.5
     # via
+    #   camel-converter
     #   fastapi
     #   groq
     #   langchain
@@ -121,11 +125,13 @@ python-dotenv==1.2.3
 python-multipart==0.0.32
 pyyaml==6.0.3
     # via langchain-core
+redis==8.2.0
 regex==2026.9.10
     # via tiktoken
 requests==2.34.2
     # via
     #   langsmith
+    #   meilisearch
     #   requests-toolbelt
     #   tiktoken
 requests-toolbelt==1.0.0
