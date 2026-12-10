@@ -103,11 +103,14 @@ assert client.post("/login", json={"username": "devuser", "password": "second-pa
 
 def test_checkpoints_survive_restart_with_messages_and_pipeline(tmp_path):
     env = os.environ.copy()
+    env.pop("PROXY_URL", None)
+    env.pop("PROXY_KEY", None)
     env.update(
         CHECKPOINT_DATABASE_PATH=str(tmp_path / "checkpoints.sqlite3"),
         GROQ_API_KEY="test-key",
         CHAT_MODEL="groq:openai/gpt-oss-120b",
         LANGSMITH_TRACING="false",
+        PYTHON_DOTENV_DISABLED="true",
     )
     run_process(
         """

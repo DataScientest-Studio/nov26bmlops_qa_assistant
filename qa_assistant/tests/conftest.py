@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "frontend"
@@ -8,6 +10,13 @@ FRONTEND = ROOT / "frontend"
 for path in (ROOT, FRONTEND):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
+
+
+@pytest.fixture(autouse=True)
+def isolate_local_proxy_settings(monkeypatch):
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "true")
+    monkeypatch.delenv("PROXY_URL", raising=False)
+    monkeypatch.delenv("PROXY_KEY", raising=False)
 
 
 def patch_agent(monkeypatch, name, agent):
