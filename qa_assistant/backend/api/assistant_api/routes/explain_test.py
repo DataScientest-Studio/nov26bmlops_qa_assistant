@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.api.assistant_api.core.logging import log_operation_failure
 from backend.api.assistant_api.core.schemas import TestExplanationRequest
 from backend.api.assistant_api.agents.explain_agent import explain_agent
 from backend.api.assistant_api.prompts.prompts import test_explanation_prompt
@@ -29,5 +30,6 @@ async def explain_test(
         )
         return explanation["structured_response"]
     except Exception as e:
+        log_operation_failure("explain_test", e)
         raise HTTPException(status_code=500, detail=str(e))
 

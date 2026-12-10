@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.api.assistant_api.core.logging import log_operation_failure
 from backend.api.assistant_api.core.schemas import UnitTestGenerationRequest
 from backend.api.assistant_api.agents.generate_agent import generate_agent
 from backend.api.assistant_api.prompts.prompts import unit_test_generation_prompt
@@ -29,5 +30,6 @@ async def generate_test(
         )
         return test["structured_response"]
     except Exception as e:
+        log_operation_failure("generate_test", e)
         raise HTTPException(status_code=500, detail=str(e))
 

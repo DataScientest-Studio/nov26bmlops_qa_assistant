@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
+from backend.api.assistant_api.core.logging import log_operation_failure
 from backend.api.assistant_api.core.schemas import HistoryInput
 from backend.api.assistant_api.agents.analyze_agent import analyze_agent
 from backend.api.assistant_api.agents.generate_agent import generate_agent
@@ -45,5 +46,6 @@ def history(input: HistoryInput, user: str = Depends(get_current_user)):
             history.append(item)
         return {"history": history}
     except Exception as e:
+        log_operation_failure("history", e)
         raise HTTPException(status_code=500, detail=str(e))
 

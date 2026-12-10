@@ -95,6 +95,9 @@ the template inside `qa_assistant/` for the assistant.
    `CHAT_MODEL` is used for direct provider calls outside Docker. Inside
    Docker Compose, `LITELLM_MODEL` selects a model name from LiteLLM's
    `litellm/config.yaml`.
+   Set both `PROXY_URL` and `PROXY_KEY` to use LiteLLM. If neither is set,
+   the assistant uses `CHAT_MODEL` directly; setting only one is an error.
+   Configuration is validated in `backend/api/assistant_api/core/config.py`.
    `CHAT_MODEL` is optional and defaults to the value shown above. To enable
    LangSmith tracing, set `LANGSMITH_TRACING=true` and configure
    `LANGSMITH_API_KEY` and, if needed, `LANGSMITH_ENDPOINT` and
@@ -137,6 +140,42 @@ The Dockerfiles use generated requirements files under `backend/` and `frontend/
 regenerate them with `make requirements` after changing dependencies.
 Checkpoints created before the backend migration may contain old schema paths
 and are not supported by the new layout.
+
+### Shared backend clients
+
+Use the factories in `backend/api/assistant_api/core/clients.py` when adding
+Meilisearch or Redis functionality:
+
+```python
+from backend.api.assistant_api.core.clients import (
+    create_meili_client,
+    create_redis_client,
+)
+
+meili = create_meili_client()
+redis_client = create_redis_client()
+```
+
+Each call creates a client using the validated environment settings. Configure
+both `MEILI_URL` and `MEILI_KEY` for Meilisearch, and `REDIS_URL` for Redis;
+missing settings raise an error. Reuse clients within their owning service's
+lifecycle and close the Redis client when finished. Creating a client does not
+verify that the service is reachable. These synchronous clients are intended for
+synchronous code; avoid blocking the event loop in async routes.
+
+### Assistant logging
+
+The assistant configures its `qa_assistant` logger at startup and writes JSON
+records to standard error. Set `LOG_LEVEL` to `DEBUG`, `INFO`, `WARNING`,
+`ERROR`, or `CRITICAL` (default: `INFO`). Uvicorn and other services keep their
+own logging configuration.
+
+Use the shared `qa_assistant` logger for application events. Messages and the
+optional `operation` and `error_type` fields must contain only non-sensitive
+information: never log code, prompts, tokens, credentials, or exception text.
+Other `extra` fields and exception tracebacks are not included in these JSON
+records. The existing HTTP error responses may still contain exception text;
+the logging format does not change those responses.
 
 ## Using the assistant
 

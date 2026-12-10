@@ -1,5 +1,8 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
+from backend.api.assistant_api.core.logging import configure_logging
 from backend.api.assistant_api.routes import (
     analyze,
     chat,
@@ -9,10 +12,18 @@ from backend.api.assistant_api.routes import (
     history,
 )
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    configure_logging()
+    yield
+
+
 app = FastAPI(
     title="Assistant API",
     description="API for interacting with the assistant",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 app.include_router(analyze.router, tags=["analyze"])

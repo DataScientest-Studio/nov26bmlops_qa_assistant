@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.api.assistant_api.core.logging import log_operation_failure
 from backend.api.assistant_api.core.schemas import FullPipelineRequest
 from backend.api.assistant_api.agents.analyze_agent import analyze_agent
 from backend.api.assistant_api.agents.generate_agent import generate_agent
@@ -73,5 +74,6 @@ async def full_pipeline(
     except HTTPException:
         raise
     except Exception as e:
+        log_operation_failure("full_pipeline", e)
         raise HTTPException(status_code=500, detail=str(e))
 

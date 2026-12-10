@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.api.assistant_api.core.logging import log_operation_failure
 from backend.api.assistant_api.core.schemas import CodeAnalysisRequest
 from backend.api.assistant_api.agents.analyze_agent import analyze_agent
 from backend.api.assistant_api.prompts.prompts import code_analysis_prompt
@@ -27,5 +28,6 @@ async def analyze_code(
         )
         return analysis["structured_response"]
     except Exception as e:
+        log_operation_failure("analyze", e)
         raise HTTPException(status_code=500, detail=str(e))
 

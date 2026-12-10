@@ -106,6 +106,28 @@ def test_validation_and_session_checks_remain_on_routers(api, monkeypatch):
     agent.invoke.assert_not_called()
 
 
+def test_agent_failure_logs_only_safe_metadata(api, monkeypatch, capsys):
+    import json
+    from backend.api.assistant_api.core.logging import configure_logging, logger
+
+    monkeypatch.setattr(logger, "handlers", [])
+    monkeypatch.setattr(logger, "level", logger.level)
+    monkeypatch.setattr(logger, "propagate", logger.propagate)
+    configure_logging()
+    client, routes = api
+    agent = Mock()
+    agent.invoke.side_effect = RuntimeError("secret-test-token")
+    monkeypatch.setattr(routes[0], "analyze_agent", agent)
+
+    response = client.post("/analyze", json={"session_id": "alice", "code": "x = 1"})
+
+    assert response.status_code == 500
+    record = json.loads(capsys.readouterr().err)
+    assert record["operation"] == "analyze"
+    assert record["error_type"] == "RuntimeError"
+    assert "secret-test-token" not in json.dumps(record)
+
+
 @pytest.mark.parametrize("path", ["analyze", "generate_test", "explain_test", "full_pipeline", "chat", "history"])
 def test_all_routers_require_authentication(api, path):
     from backend.api.assistant_api.main import app
