@@ -15,6 +15,7 @@ define show_urls
 		'   Authentication:   http://localhost:8001/docs' \
 		'   LiteLLM:          http://localhost:4000' \
 		'   Meilisearch:      http://localhost:7700' \
+		'   Prometheus:       http://localhost:9090 (optional; start with make monitoring)' \
 		'   TEI and Redis are available only inside the Docker network.'
 endef
 
@@ -56,6 +57,7 @@ logs:
 # Prometheus on http://localhost:9090, scraping the assistant API.
 monitoring:
 	docker compose --profile monitoring up -d prometheus
+	@echo "Prometheus: http://localhost:9090"
 
 # Simulated review of TX-101, TX-109 and TX-999; no service or model needed.
 demo:
