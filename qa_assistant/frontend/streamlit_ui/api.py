@@ -22,6 +22,29 @@ def api_post(base_url: str, endpoint: str, payload: dict, authenticated: bool = 
         st.error("Could not reach the service. Make sure the services are running.")
         return None
 
+    data = read_response(response, authenticated)
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        st.error("The service returned an unexpected response.")
+        return None
+    return data
+
+
+def api_get(endpoint: str):
+    try:
+        response = requests.get(
+            f"{API_URL}{endpoint}",
+            headers={"Authorization": f"Bearer {st.session_state.token}"},
+            timeout=(5, 30),
+        )
+    except requests.RequestException:
+        st.error("Could not reach the service. Make sure the services are running.")
+        return None
+    return read_response(response, authenticated=True)
+
+
+def read_response(response, authenticated: bool):
     if authenticated and response.status_code == 401:
         st.session_state.clear()
         st.session_state.notice = (
@@ -48,9 +71,6 @@ def api_post(base_url: str, endpoint: str, payload: dict, authenticated: bool = 
         if not isinstance(detail, str) or not detail:
             detail = "The request could not be completed."
         st.error(f"{detail} (HTTP {response.status_code})")
-        return None
-    if not isinstance(data, dict):
-        st.error("The service returned an unexpected response.")
         return None
     return data
 

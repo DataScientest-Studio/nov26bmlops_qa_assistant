@@ -4,6 +4,8 @@ from streamlit_ui.auth import landing_page
 from streamlit_ui.chat import chat_page
 from streamlit_ui.features import feature_page
 from streamlit_ui.history import history_page
+from streamlit_ui.monitoring import monitoring_page
+from streamlit_ui.reviews import review_page
 
 st.set_page_config(page_title="Python Test Assistant", page_icon="🐍", layout="wide")
 
@@ -25,6 +27,8 @@ def main():
                 "Complete pipeline",
                 "Chat",
                 "History",
+                "Ticket review",
+                "Monitoring",
             ],
         )
         if st.button("Sign out"):
@@ -41,6 +45,10 @@ def main():
         feature_page(page, "/full_pipeline", "code", "Python code to process")
     elif page == "Chat":
         chat_page()
+    elif page == "Ticket review":
+        review_page()
+    elif page == "Monitoring":
+        monitoring_page()
     else:
         history_page()
 

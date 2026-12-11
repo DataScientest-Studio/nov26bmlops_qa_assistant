@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from typing import Self
 from urllib.parse import urlsplit
 
@@ -6,6 +7,8 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, field_validator, model_validator
 
 load_dotenv()
+
+ASSISTANT_ROOT = Path(__file__).resolve().parents[4]
 
 
 class Settings(BaseModel):
@@ -21,6 +24,11 @@ class Settings(BaseModel):
     redis_url: str | None = None
     embedding_model_name: str = "local-embeddings"
     embed_dim: int = Field(default=384, gt=0)
+    sut_path: Path = ASSISTANT_ROOT.parent
+    catalogue_path: Path = ASSISTANT_ROOT / "docs" / "data"
+    database_path: Path = ASSISTANT_ROOT / ".data" / "workflow.sqlite3"
+    sut_revision: str | None = None
+    maintainers: frozenset[str] = frozenset()
 
     @field_validator("chat_model", "litellm_model", "meili_index", "embedding_model_name")
     @classmethod
@@ -68,5 +76,14 @@ class Settings(BaseModel):
                 "redis_url": os.getenv("REDIS_URL"),
                 "embedding_model_name": os.getenv("EMBEDDING_MODEL_NAME", "local-embeddings"),
                 "embed_dim": os.getenv("EMBED_DIM", "384"),
+                "sut_path": os.getenv("SUT_CHECKOUT_PATH") or ASSISTANT_ROOT.parent,
+                "catalogue_path": os.getenv("CATALOGUE_PATH") or ASSISTANT_ROOT / "docs" / "data",
+                "database_path": os.getenv("WORKFLOW_DATABASE_PATH") or ASSISTANT_ROOT / ".data" / "workflow.sqlite3",
+                "sut_revision": os.getenv("SUT_REVISION") or None,
+                "maintainers": frozenset(
+                    name.strip()
+                    for name in os.getenv("MAINTAINERS", "").split(",")
+                    if name.strip()
+                ),
             }
         )

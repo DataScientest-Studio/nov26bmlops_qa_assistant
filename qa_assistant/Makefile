@@ -1,6 +1,9 @@
 # Makefile
 
-.PHONY: help up down build rebuild logs tests requirements
+.PHONY: up down build rebuild logs test tests requirements demo monitoring
+
+# Commit of the inspected checkout, recorded in review reports.
+export SUT_REVISION ?= $(shell git rev-parse HEAD 2>/dev/null)
 
 .DEFAULT_GOAL := up
 
@@ -33,7 +36,7 @@ up:
 
 down:
 	@echo "⏹️  Stopping QA Assistant services..."
-	docker compose down
+	docker compose --profile monitoring down
 
 build:
 	@echo "🏗️  Building service images..."
@@ -49,6 +52,14 @@ rebuild:
 logs:
 	@echo "📄 Following service logs..."
 	docker compose logs -f --tail=50
+
+# Prometheus on http://localhost:9090, scraping the assistant API.
+monitoring:
+	docker compose --profile monitoring up -d prometheus
+
+# Simulated review of TX-101, TX-109 and TX-999; no service or model needed.
+demo:
+	uv run python -m backend.api.assistant_api.workflow.demo
 
 tests:
 	@echo "🧪 Running tests..."
