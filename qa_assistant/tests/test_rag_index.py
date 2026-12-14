@@ -10,7 +10,7 @@ MEILI_URL = os.getenv("MEILI_TEST_URL")
 MEILI_KEY = os.getenv("MEILI_TEST_KEY")
 
 
-@pytest.fixture(params=["memory", "meilisearch"])
+@pytest.fixture(params=["memory", "meilisearch", "meilisearch_with_embedder"])
 def index(request):
     if request.param == "memory":
         yield MemoryIndex()
@@ -22,6 +22,14 @@ def index(request):
     client = meilisearch.Client(MEILI_URL, MEILI_KEY)
     uid = f"test_{uuid.uuid4().hex[:12]}"
     instance = MeilisearchIndex(client, uid)
+    if request.param == "meilisearch_with_embedder":
+        # The deployed index is created with a user-provided embedder (scripts/meili-init.sh).
+        task = client.create_index(uid, {"primaryKey": "id"})
+        client.wait_for_task(task.task_uid)
+        task = client.index(uid).update_embedders(
+            {"local-embeddings": {"source": "userProvided", "dimensions": 384}}
+        )
+        client.wait_for_task(task.task_uid)
     instance.prepare()
     yield instance
     client.delete_index(uid)
@@ -103,3 +111,63 @@ def test_empty_query_returns_nothing(index):
     index.upsert([chunk("a", "alpha")])
 
     assert index.search("   ", k=5) == []
+
+
+def test_documents_opt_out_of_user_provided_embedders():
+    """Meilisearch rejects documents without vectors for a userProvided embedder."""
+    from types import SimpleNamespace
+
+    written = []
+
+    class FakeIndex:
+        def get_embedders(self):
+            return SimpleNamespace(embedders={
+                "local-embeddings": SimpleNamespace(source="userProvided"),
+                "auto": SimpleNamespace(source="rest"),
+            })
+
+        def add_documents(self, documents):
+            written.extend(documents)
+            return SimpleNamespace(task_uid=1)
+
+        def update_settings(self, body):
+            return SimpleNamespace(task_uid=0)
+
+    class FakeClient:
+        def index(self, uid):
+            return FakeIndex()
+
+        def get_index(self, uid):
+            return FakeIndex()
+
+        def wait_for_task(self, uid, timeout_in_ms=0):
+            return SimpleNamespace(status="succeeded")
+
+    index = MeilisearchIndex(FakeClient(), "x")
+    index.prepare()
+    index.upsert([chunk("a", "alpha")])
+
+    assert written[0]["_vectors"] == {"local-embeddings": None}
+
+
+def test_a_word_missing_from_the_index_does_not_hide_the_results(index):
+    index.upsert([
+        chunk("t", "def test_invalid_zone_is_rejected_with_422(): assert status == 422",
+              kind=ChunkKind.TEST, source="tests/t.py", symbol="test_invalid_zone"),
+        chunk("s", "The health endpoint reports readiness", kind=ChunkKind.SPEC),
+    ])
+
+    # "faulty" and "sorted" occur nowhere, but 422 and zone do.
+    found = index.search("returns 422 and names the faulty zone fields, sorted", k=3)
+    assert keys(found) == ["t"]
+
+
+def test_words_match_exactly_and_rare_words_weigh_more(index):
+    index.upsert([
+        chunk("a", "zones accepted everywhere"),
+        chunk("b", "zone 9999 is refused"),
+        chunk("c", "accepted values and accepted ranges and accepted types"),
+    ])
+
+    assert index.search("zonesx", k=3) == []  # no near-miss matching
+    assert keys(index.search("zone refused", k=3))[0] == "b"

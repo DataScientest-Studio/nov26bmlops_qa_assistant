@@ -99,7 +99,7 @@ class Ingestor:
     def _specification(self, report: IngestReport) -> None:
         text = self._reader.read_text(self._sut_path / SPEC_SOURCE)
         try:
-            document, revision = self._documents.sync(
+            _, revision = self._documents.sync(
                 source=SPEC_SOURCE,
                 title="TaxiFare functional specification",
                 content=text,

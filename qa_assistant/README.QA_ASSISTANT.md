@@ -327,8 +327,11 @@ repository's CI.
 
 ### Retrieval: ingestion and search
 
-Retrieval is lexical (Meilisearch keyword ranking). Embeddings are not written
-or used yet. Start the stack and fill the index:
+Retrieval is lexical: Meilisearch matches exact words, one search per query term,
+and a chunk's score adds the weights of the terms it contains (rare terms weigh
+more), so one word missing from the index does not hide the results. Embeddings
+are not computed or used yet; each document opts out of the index's
+user-provided embedder (`_vectors: null`), which Meilisearch otherwise requires. Start the stack and fill the index:
 
 ```bash
 make rag-up    # Meilisearch, index setup, TEI

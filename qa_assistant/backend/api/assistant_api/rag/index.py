@@ -59,8 +59,27 @@ def check_filters(filters: Mapping[str, str] | None) -> dict[str, str]:
     return filters
 
 
+STOP_WORDS = frozenset(
+    "a an the of to in on is are be and or for with by as at it its that this which".split()
+)
+MAX_QUERY_TERMS = 20
+
+
 def tokens(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def query_terms(query: str) -> list[str]:
+    """Distinct search terms in order of appearance, without filler words."""
+    seen: dict[str, None] = {}
+    for token in tokens(query):
+        if token not in STOP_WORDS:
+            seen.setdefault(token)
+    return list(seen)[:MAX_QUERY_TERMS]
+
+
+def idf(total: int, containing: int) -> float:
+    return math.log(1 + (total - containing + 0.5) / (containing + 0.5))
 
 
 class MemoryIndex:
@@ -122,7 +141,7 @@ class MemoryIndex:
             and (not kinds or chunk.kind in kinds)
             and all(str(getattr(chunk, name)) == value for name, value in filters.items())
         ]
-        terms = set(tokens(query))
+        terms = set(query_terms(query))
         if not candidates or not terms or k <= 0:
             return []
         documents = {
@@ -142,8 +161,8 @@ class MemoryIndex:
                 if not frequency:
                     continue
                 containing = sum(1 for other in documents.values() if term in other)
-                idf = math.log(1 + (len(documents) - containing + 0.5) / (containing + 0.5))
-                score += idf * frequency * 2.2 / (frequency + 1.2 * (0.25 + 0.75 * length / average))
+                weight = idf(len(documents), containing)
+                score += weight * frequency * 2.2 / (frequency + 1.2 * (0.25 + 0.75 * length / average))
             if score > 0:
                 scored.append((score, chunk))
         scored.sort(key=lambda item: (-item[0], item[1].key))
@@ -159,11 +178,13 @@ class MeilisearchIndex:
 
     BATCH = 100
     PAGE = 1000
+    POOL = 100  # hits read per term
 
     def __init__(self, client, uid: str, timeout_ms: int = 60_000) -> None:
         self._client = client
         self._uid = uid
         self._timeout_ms = timeout_ms
+        self._embedders: list[str] = []
 
     @property
     def _index(self):
@@ -185,12 +206,29 @@ class MeilisearchIndex:
                 {
                     "searchableAttributes": list(SEARCHABLE),
                     "filterableAttributes": list(FILTERABLE),
+                    # Exact words only, like the in-memory index: an identifier or a
+                    # status code must not match a near miss.
+                    "typoTolerance": {"enabled": False},
+                    "prefixSearch": "disabled",
                 }
             )
         )
+        # An index created with embedders of source "userProvided" rejects documents
+        # that carry no vector. Search here is lexical, so each document opts out
+        # of every such embedder explicitly.
+        configured = self._index.get_embedders()
+        self._embedders = sorted(
+            name
+            for name, embedder in (dict(configured.embedders) if configured else {}).items()
+            if getattr(embedder, "source", None) == "userProvided"
+        )
 
     def upsert(self, chunks: Sequence[Chunk]) -> None:
-        documents = [chunk.document() for chunk in chunks]
+        opt_out = {name: None for name in self._embedders}
+        documents = [
+            {**chunk.document(), **({"_vectors": opt_out} if opt_out else {})}
+            for chunk in chunks
+        ]
         for start in range(0, len(documents), self.BATCH):
             self._wait(self._index.add_documents(documents[start : start + self.BATCH]))
 
@@ -255,28 +293,41 @@ class MeilisearchIndex:
         kinds: Sequence[ChunkKind] = (),
         filters: Mapping[str, str] | None = None,
     ) -> list[Passage]:
+        """Match any term, weighting rare terms higher (one search per term).
+
+        Meilisearch requires the words of a query to match, or drops them in a
+        fixed order, so one word that is absent from the index would hide every
+        result of a sentence-length criterion. Searching each term on its own
+        and adding the weights of the terms a chunk contains avoids that.
+        """
         filters = check_filters(filters)
-        if not query.strip() or k <= 0:
+        terms = query_terms(query)
+        if not terms or k <= 0:
             return []
         conditions = ["current = true", "deleted = false"]
         if kinds:
-            conditions.append("(" + " OR ".join(f"kind = {quote(item.value)}" for item in kinds) + ")")
+            conditions.append(
+                "(" + " OR ".join(f"kind = {quote(item.value)}" for item in kinds) + ")"
+            )
         conditions += [f"{name} = {quote(value)}" for name, value in filters.items()]
-        response = self._index.search(
-            query,
-            {
-                "filter": " AND ".join(conditions),
-                "limit": k,
-                "showRankingScore": True,
-                # Criteria are sentences. The default strategy drops words from the
-                # end and finds nothing when the first word is not in the index;
-                # "frequency" drops the most common words first instead.
-                "matchingStrategy": "frequency",
-            },
-        )
-        passages = []
-        for hit in response["hits"]:
-            score = hit.pop("_rankingScore", None)
-            hit.pop("id", None)
-            passages.append(Passage(chunk=Chunk.model_validate(hit), score=score))
-        return passages
+        expression = " AND ".join(conditions)
+        base = {"indexUid": self._uid, "filter": expression, "matchingStrategy": "all"}
+        responses = self._client.multi_search(
+            [{**base, "q": "", "limit": 0}]
+            + [{**base, "q": term, "limit": self.POOL} for term in terms]
+        )["results"]
+        total = responses[0]["estimatedTotalHits"]
+        scores: dict[str, float] = {}
+        chunks: dict[str, Chunk] = {}
+        for response in responses[1:]:
+            hits = response["hits"]
+            if not hits:
+                continue
+            weight = idf(total, response["estimatedTotalHits"])
+            for hit in hits:
+                key = hit["key"]
+                scores[key] = scores.get(key, 0.0) + weight
+                if key not in chunks:
+                    chunks[key] = Chunk.model_validate({n: v for n, v in hit.items() if n != "id"})
+        ranked = sorted(scores, key=lambda key: (-scores[key], key))[:k]
+        return [Passage(chunk=chunks[key], score=round(scores[key], 6)) for key in ranked]

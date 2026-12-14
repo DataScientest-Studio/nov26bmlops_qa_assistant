@@ -2,13 +2,9 @@ import pytest
 
 from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.domain.models import ReviewStatus
-from backend.api.assistant_api.rag.index import MemoryIndex
-from backend.api.assistant_api.rag.models import Chunk, ChunkKind
-from backend.api.assistant_api.rag.retriever import IndexRetriever
 from backend.api.assistant_api.workflow.factory import build_services
 
 from test_rag_ingest import Setup
-from workflow_fixtures import make_settings
 
 
 class FailingRetriever:

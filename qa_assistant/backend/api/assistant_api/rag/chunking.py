@@ -82,15 +82,15 @@ def chunk_stories(
     version = content_hash[:12]
     chunks = []
     for ticket in tickets:
-        common = dict(
-            source=source,
-            version=version,
-            content_hash=content_hash,
-            ticket_id=ticket.id,
-            module=ticket.module,
-            priority=ticket.priority,
-            spec_sections=list(ticket.spec_sections),
-        )
+        common = {
+            "source": source,
+            "version": version,
+            "content_hash": content_hash,
+            "ticket_id": ticket.id,
+            "module": ticket.module,
+            "priority": ticket.priority,
+            "spec_sections": list(ticket.spec_sections),
+        }
         criteria = "\n".join(f"{item.id}: {item.text}" for item in ticket.criteria)
         chunks.append(
             Chunk(
