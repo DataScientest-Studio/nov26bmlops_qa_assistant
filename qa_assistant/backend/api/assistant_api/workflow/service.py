@@ -197,7 +197,7 @@ class ReviewService:
                     section=number,
                     heading=section.heading,
                     line=section.line,
-                    reason=f"Named by ticket {ticket.id} in the user stories.",
+                    reason=f"Named by ticket {ticket.id} in the ticket catalogue.",
                     text=section.text,
                 )
             )

@@ -244,8 +244,8 @@ tickets come from `docs/data/`, not GitHub. An optional `issue_number` is
 recorded, but does not fetch a GitHub issue.
 
 `tickets.csv` includes a `spec_sections` column with references such as
-`§5.1 | §5.2`; an empty value means no section is specified. The current
-workflow still reads these references from `user_stories.md`.
+`§5.1 | §5.2`; an empty value means no section is specified. The workflow
+reads these references from the CSV.
 
 This is early processing, not a RAG assessment: it does not call a model,
 assess coverage, or generate or run tests. Every criterion is currently
@@ -260,8 +260,8 @@ unflagged criterion is not necessarily clear.
 
 For repeated review requests, an `Idempotency-Key` returns the same review for
 the same user and request. The workflow reads the specification, `../tests`,
-and the catalogue's `tabular_data/` and `source_documents/` folders through an
-allowlisted reader. Held-out evaluation data is not mounted into the container.
+and the ticket catalogue through an allowlisted reader. Held-out evaluation
+data is not mounted into the container.
 
 To run a local simulated review of TX-101, TX-109 and TX-999 without a server
 or model call:

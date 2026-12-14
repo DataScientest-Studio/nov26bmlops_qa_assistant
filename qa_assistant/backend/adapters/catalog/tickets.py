@@ -9,9 +9,6 @@ from backend.api.assistant_api.core.sources import SourceError, SourceReader
 from backend.api.assistant_api.domain.models import Criterion, Ticket
 
 CRITERION = re.compile(r"^(AC-\d+-\d+):\s*(.+)$")
-STORY_HEADING = re.compile(
-    r"^## (TX-\d+):[^\[]*(?:\[(?P<sections>[^\]]*)\])?\s*$", re.M
-)
 SECTION_REFERENCE = re.compile(r"§\s*(\d+(?:\.\d+)*)")
 
 
@@ -22,7 +19,6 @@ class CatalogueError(Exception):
 class CatalogueTicketSource:
     def __init__(self, catalogue_path: Path, reader: SourceReader):
         self._tickets_file = catalogue_path / "tabular_data" / "tickets.csv"
-        self._stories_file = catalogue_path / "source_documents" / "user_stories.md"
         self._reader = reader
 
     def all(self) -> list[Ticket]:
@@ -30,8 +26,9 @@ class CatalogueTicketSource:
             rows = csv.DictReader(
                 io.StringIO(self._reader.read_text(self._tickets_file))
             )
-            sections = self._spec_sections()
-            return [self._ticket(row, sections) for row in rows]
+            if not rows.fieldnames or "spec_sections" not in rows.fieldnames:
+                raise CatalogueError("Missing column in the ticket catalogue: spec_sections")
+            return [self._ticket(row) for row in rows]
         except SourceError as exc:
             raise CatalogueError(str(exc)) from exc
         except KeyError as exc:
@@ -42,21 +39,24 @@ class CatalogueTicketSource:
     def get(self, ticket_id: str) -> Ticket | None:
         return next((item for item in self.all() if item.id == ticket_id), None)
 
-    def _spec_sections(self) -> dict[str, list[str]]:
-        text = self._reader.read_text(self._stories_file)
-        return {
-            match[1]: SECTION_REFERENCE.findall(match["sections"] or "")
-            for match in STORY_HEADING.finditer(text)
-        }
-
     @staticmethod
-    def _ticket(row: dict[str, str], sections: dict[str, list[str]]) -> Ticket:
+    def _ticket(row: dict[str, str]) -> Ticket:
         criteria = []
         for part in row["acceptance_criteria"].split("|"):
             match = CRITERION.match(part.strip())
             if match is None:
                 raise CatalogueError(f"Unreadable criterion in {row['ticket_id']}")
             criteria.append(Criterion(id=match[1], text=match[2].strip()))
+        references = row["spec_sections"]
+        if references is None:
+            raise CatalogueError(f"Missing spec sections value in {row['ticket_id']}")
+        sections = []
+        if references.strip():
+            for part in references.split("|"):
+                match = SECTION_REFERENCE.fullmatch(part.strip())
+                if match is None:
+                    raise CatalogueError(f"Unreadable spec section in {row['ticket_id']}")
+                sections.append(match[1])
         return Ticket(
             id=row["ticket_id"],
             title=row["title"],
@@ -65,5 +65,5 @@ class CatalogueTicketSource:
             priority=row["priority"],
             status=row["status"],
             criteria=criteria,
-            spec_sections=sections.get(row["ticket_id"], []),
+            spec_sections=sections,
         )

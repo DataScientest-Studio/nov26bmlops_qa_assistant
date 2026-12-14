@@ -5,6 +5,7 @@ import re
 
 import pytest
 
+from backend.adapters.catalog.tickets import CatalogueError, CatalogueTicketSource
 from backend.api.assistant_api.core.config import ASSISTANT_ROOT, Settings
 from backend.api.assistant_api.core.sources import SourceNotAllowed, SourceReader
 from backend.api.assistant_api.workflow.ambiguity import clarification_question
@@ -92,3 +93,32 @@ def test_ticket_csv_spec_sections_match_user_stories():
         ]
         assert all(re.fullmatch(r"§\d+(?:\.\d+)*", ref) for ref in references)
         assert [ref[1:] for ref in references] == sections[row["ticket_id"]]
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["5.1", "§5.1 | invalid", "§5.1 |", "§5.1, §5.2"],
+)
+def test_ticket_catalogue_rejects_malformed_section_references(tmp_path, field):
+    path = tmp_path / "tabular_data" / "tickets.csv"
+    path.parent.mkdir()
+    with path.open("w", encoding="utf-8", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(
+            ["ticket_id", "title", "story", "acceptance_criteria", "module", "priority", "status", "spec_sections"]
+        )
+        writer.writerow(["TX-1", "Title", "Story", "AC-1-1: Test", "api", "high", "open", field])
+    source = CatalogueTicketSource(tmp_path, SourceReader([tmp_path]))
+
+    with pytest.raises(CatalogueError, match="Unreadable spec section in TX-1"):
+        source.all()
+
+
+def test_ticket_catalogue_requires_spec_sections_column(tmp_path):
+    path = tmp_path / "tabular_data" / "tickets.csv"
+    path.parent.mkdir()
+    path.write_text("ticket_id,title\n", encoding="utf-8")
+    source = CatalogueTicketSource(tmp_path, SourceReader([tmp_path]))
+
+    with pytest.raises(CatalogueError, match="Missing column.*spec_sections"):
+        source.all()
