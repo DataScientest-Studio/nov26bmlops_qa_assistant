@@ -347,7 +347,7 @@ when a source could not be read.
 | Source | Chunk | Version |
 | --- | --- | --- |
 | `docs/FUNCTIONAL_SPEC.md` | one per numbered section, its own text only | revision number from the document store |
-| `user_stories.md` with `tickets.csv` | one per ticket and one per criterion, wording unchanged | hash of both files |
+| `tickets.csv` | one per ticket and one per criterion, wording unchanged | hash of the file |
 | `tests/*.py` | one per test, fixture and helper, decorators included | hash of the file; the checkout commit is stored as `sha` |
 
 Rules the ingestion follows:
@@ -358,8 +358,10 @@ Rules the ingestion follows:
 - An edited source adds new chunks and flags the older ones as not current;
   a deleted document or a removed test file is flagged as deleted. Search
   returns only current, not deleted chunks.
-- The spec sections named by a story are stored for display but are not
-  searchable, so a retrieval evaluation cannot rank on them.
+- The spec sections named by a story (read from `user_stories.md`, optional) are
+  stored for display but are not searchable, so a retrieval evaluation cannot
+  rank on them. Editing `user_stories.md` updates those references in place and
+  does not create a new ticket version.
 
 To attach candidate passages to review reports, set `RAG_ENABLED=true` in `.env`
 (this requires `MEILI_URL` and `MEILI_KEY`) and recreate the assistant. Each

@@ -3,12 +3,13 @@ import json
 import pytest
 
 from backend.adapters.catalog.tickets import CatalogueTicketSource
+from backend.api.assistant_api.rag.chunking import chunk_stories
 from backend.api.assistant_api.rag.index import MemoryIndex
 from backend.api.assistant_api.rag.ingest import Ingestor
 from backend.api.assistant_api.rag.models import ChunkKind
 from backend.api.assistant_api.rag.retriever import IndexRetriever
 from backend.api.assistant_api.store.database import Database
-from backend.api.assistant_api.store.documents import DocumentStore, HeldOutDocument
+from backend.api.assistant_api.store.documents import DocumentStore, HeldOutDocument, content_hash
 from backend.api.assistant_api.workflow.factory import build_reader
 
 from workflow_fixtures import make_settings
@@ -58,6 +59,64 @@ def test_running_twice_changes_nothing(setup):
 
     assert setup.index.count() == count
     assert (second.retired, second.deleted, second.errors) == (0, 0, [])
+
+
+def test_tickets_are_indexed_from_csv_without_user_stories(setup):
+    (setup.settings.catalogue_path / "source_documents" / "user_stories.md").unlink()
+    csv_path = setup.settings.catalogue_path / "tabular_data" / "tickets.csv"
+
+    report = setup.ingestor.run()
+    found = setup.retriever.search("basket", k=5, kind=ChunkKind.STORY)
+
+    assert report.errors == []
+    assert len(found) == 1
+    assert found[0].chunk.source == "tabular_data/tickets.csv"
+    assert found[0].chunk.content_hash == content_hash(csv_path.read_text(encoding="utf-8"))
+    # The section references only come from user_stories.md.
+    assert found[0].chunk.spec_sections == []
+
+
+def test_user_story_edits_do_not_create_ticket_versions(setup):
+    setup.ingestor.run()
+    count = setup.index.count()
+    setup.write("source_documents/user_stories.md", "Updated stories", root="catalogue")
+
+    report = setup.ingestor.run()
+
+    assert report.errors == []
+    assert report.retired == 0
+    assert setup.index.count() == count
+
+
+def test_changed_csv_retires_old_ticket_chunks(setup):
+    setup.ingestor.run()
+    path = setup.settings.catalogue_path / "tabular_data" / "tickets.csv"
+    path.write_text(path.read_text(encoding="utf-8").replace("basket", "cart"), encoding="utf-8")
+
+    report = setup.ingestor.run()
+    found = setup.retriever.search("cart", k=5, kind=ChunkKind.CRITERION)
+
+    assert report.errors == []
+    assert report.retired == 5
+    assert len(found) == 2
+    assert setup.retriever.search("basket", k=5, kind=ChunkKind.CRITERION) == []
+
+
+def test_previous_user_story_chunks_are_removed_from_search(setup):
+    reader = build_reader(setup.settings)
+    tickets = CatalogueTicketSource(setup.settings.catalogue_path, reader).all()
+    setup.index.upsert(chunk_stories(
+        tickets, source="source_documents/user_stories.md", content_hash="a" * 64
+    ))
+
+    report = setup.ingestor.run()
+    found = setup.retriever.search("basket", k=5, kind=ChunkKind.CRITERION)
+
+    assert report.errors == []
+    assert report.deleted == 5
+    assert len(found) == 2
+    assert {passage.chunk.source for passage in found} == {"tabular_data/tickets.csv"}
+    assert setup.ingestor.run().deleted == 0
 
 
 def test_an_edited_specification_replaces_the_old_revision(setup):

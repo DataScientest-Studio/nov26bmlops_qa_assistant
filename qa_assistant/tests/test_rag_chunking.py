@@ -50,7 +50,7 @@ def stories(tmp_path):
     reader = SourceReader([settings.catalogue_path / "tabular_data",
                            settings.catalogue_path / "source_documents"])
     tickets = CatalogueTicketSource(settings.catalogue_path, reader).all()
-    return chunk_stories(tickets, source="source_documents/user_stories.md", content_hash="a" * 64)
+    return chunk_stories(tickets, source="tabular_data/tickets.csv", content_hash="a" * 64)
 
 
 def test_stories_give_a_ticket_chunk_and_verbatim_criterion_chunks(tmp_path):

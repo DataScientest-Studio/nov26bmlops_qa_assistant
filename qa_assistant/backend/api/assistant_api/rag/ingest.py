@@ -35,7 +35,7 @@ from backend.api.assistant_api.workflow.service import SPEC_SOURCE
 
 logger = logging.getLogger("qa_assistant.rag")
 
-STORIES_SOURCE = "source_documents/user_stories.md"
+LEGACY_STORIES_SOURCE = "source_documents/user_stories.md"
 TICKETS_SOURCE = "tabular_data/tickets.csv"
 CODE_KINDS = (ChunkKind.TEST, ChunkKind.FIXTURE, ChunkKind.HELPER)
 
@@ -119,14 +119,15 @@ class Ingestor:
         report.retired += self._index.retire(SPEC_SOURCE, str(revision.number))
 
     def _stories(self, report: IngestReport) -> None:
-        stories = self._reader.read_text(self._catalogue_path / STORIES_SOURCE)
         tickets_csv = self._reader.read_text(self._catalogue_path / TICKETS_SOURCE)
-        digest = content_hash(f"{stories}\0{tickets_csv}")
+        digest = content_hash(tickets_csv)
         chunks = chunk_stories(
-            self._tickets.all(), source=STORIES_SOURCE, content_hash=digest
+            self._tickets.all(), source=TICKETS_SOURCE, content_hash=digest
         )
         self._write(chunks, report)
-        report.retired += self._index.retire(STORIES_SOURCE, digest[:12])
+        report.retired += self._index.retire(TICKETS_SOURCE, digest[:12])
+        # Chunks indexed before tickets.csv became the source are no longer current.
+        report.deleted += self._index.mark_deleted(LEGACY_STORIES_SOURCE)
 
     def _tests(self, report: IngestReport) -> None:
         root = self._sut_path.resolve()

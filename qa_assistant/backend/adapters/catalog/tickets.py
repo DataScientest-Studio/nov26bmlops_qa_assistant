@@ -5,7 +5,7 @@ import io
 import re
 from pathlib import Path
 
-from backend.api.assistant_api.core.sources import SourceError, SourceReader
+from backend.api.assistant_api.core.sources import SourceError, SourceMissing, SourceReader
 from backend.api.assistant_api.domain.models import Criterion, Ticket
 
 CRITERION = re.compile(r"^(AC-\d+-\d+):\s*(.+)$")
@@ -43,7 +43,11 @@ class CatalogueTicketSource:
         return next((item for item in self.all() if item.id == ticket_id), None)
 
     def _spec_sections(self) -> dict[str, list[str]]:
-        text = self._reader.read_text(self._stories_file)
+        try:
+            text = self._reader.read_text(self._stories_file)
+        except SourceMissing:
+            # The sections only enrich the display; tickets.csv is the source of truth.
+            return {}
         return {
             match[1]: SECTION_REFERENCE.findall(match["sections"] or "")
             for match in STORY_HEADING.finditer(text)
