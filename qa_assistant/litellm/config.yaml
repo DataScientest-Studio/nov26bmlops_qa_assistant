@@ -35,10 +35,6 @@ litellm_settings:
       - embedding
       - acompletion
       - aembedding
-  # Tracing is off by default: LangSmith callbacks send every prompt and
-  # response (ticket text, specification and test code) to an external service.
-  # To opt in, set LANGSMITH_API_KEY in .env, uncomment both lines below and
-  # review the privacy note in README.QA_ASSISTANT.md first.
   success_callback: ["langsmith"]
   failure_callback: ["langsmith"]
 
