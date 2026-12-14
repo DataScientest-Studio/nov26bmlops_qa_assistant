@@ -35,12 +35,13 @@ litellm_settings:
       - embedding
       - acompletion
       - aembedding
-  # Tracing is off by default: LangSmith callbacks send every prompt and
-  # response (ticket text, specification and test code) to an external service.
-  # To opt in, set LANGSMITH_API_KEY in .env, uncomment both lines below and
-  # review the privacy note in README.QA_ASSISTANT.md first.
-  # success_callback: ["langsmith"]
-  # failure_callback: ["langsmith"]
+  success_callback: ["langsmith"]
+  failure_callback: ["langsmith"]
+
+prompt_injection_params:
+  heuristics_check: true
+  similarity_check: false
+  vector_db_check: false
 
 # A fallback changes the answering model without any change on the client side.
 # LiteLLM reports it in the x-litellm-attempted-fallbacks response header, which

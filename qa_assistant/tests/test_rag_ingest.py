@@ -72,8 +72,7 @@ def test_tickets_are_indexed_from_csv_without_user_stories(setup):
     assert len(found) == 1
     assert found[0].chunk.source == "tabular_data/tickets.csv"
     assert found[0].chunk.content_hash == content_hash(csv_path.read_text(encoding="utf-8"))
-    # The section references only come from user_stories.md.
-    assert found[0].chunk.spec_sections == []
+    assert found[0].chunk.spec_sections == ["1.1"]
 
 
 def test_user_story_edits_do_not_create_ticket_versions(setup):

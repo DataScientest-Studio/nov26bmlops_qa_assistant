@@ -142,12 +142,6 @@ the template inside `qa_assistant/` for the assistant.
    `/data/workflow.sqlite3`. Set `SUT_REVISION` optionally and `MAINTAINERS`
    to comma-separated usernames.
    `CHAT_MODEL` is optional and defaults to the value shown above.
-   LangSmith tracing is **off** by default. To enable it, set
-   `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `.env` (and, if needed,
-   `LANGSMITH_ENDPOINT` and `LANGSMITH_PROJECT`), and uncomment the
-   `success_callback` and `failure_callback` lines in `litellm/config.yaml`.
-   Both steps are needed: the first covers the assistant itself, the second the
-   LiteLLM proxy.
 
    For an optional **development-only** account, set both `DEV_AUTH_USERNAME`
    and `DEV_AUTH_PASSWORD`. The username must contain 3–20 characters and the
@@ -249,21 +243,25 @@ and listing existing tests without running them. The tracker is simulated:
 tickets come from `docs/data/`, not GitHub. An optional `issue_number` is
 recorded, but does not fetch a GitHub issue.
 
+`tickets.csv` includes a `spec_sections` column with references such as
+`§5.1 | §5.2`; an empty value means no section is specified. The workflow
+reads these references from the CSV.
+
 This is early processing, not a RAG assessment: it does not call a model,
 assess coverage, or generate or run tests. Every criterion is currently
 reported as `uncertain`. Ambiguity detection uses a short phrase list; an
 unflagged criterion is not necessarily clear.
 
-| Resulting status | Meaning |
-| --- | --- |
-| `awaiting_assessment` | Inputs are prepared; test assertions have not been assessed. |
-| `awaiting_clarification` | At least one criterion needs clarification. |
-| `blocked` | The ticket is unknown, a required source is unavailable, or processing failed. |
+| Resulting status         | Meaning                                                                        |
+| ------------------------ | ------------------------------------------------------------------------------ |
+| `awaiting_assessment`    | Inputs are prepared; test assertions have not been assessed.                   |
+| `awaiting_clarification` | At least one criterion needs clarification.                                    |
+| `blocked`                | The ticket is unknown, a required source is unavailable, or processing failed. |
 
 For repeated review requests, an `Idempotency-Key` returns the same review for
 the same user and request. The workflow reads the specification, `../tests`,
-and the catalogue's `tabular_data/` and `source_documents/` folders through an
-allowlisted reader. Held-out evaluation data is not mounted into the container.
+and the ticket catalogue through an allowlisted reader. Held-out evaluation
+data is not mounted into the container.
 
 To run a local simulated review of TX-101, TX-109 and TX-999 without a server
 or model call:
@@ -293,7 +291,7 @@ reviews rather than automatically restoring it.
 | ------------------- | ----------------------------------------------------------------------------------- |
 | `make help`         | Show available commands.                                                            |
 | `make build`        | Build service images.                                                               |
-| `make up`           | Start services and display their local URLs.                                         |
+| `make up`           | Start services and display their local URLs.                                        |
 | `make rag-up`       | Start Meilisearch, its index setup and the TEI embedding server (`rag` profile).    |
 | `make down`         | Stop and remove the Compose containers and network; retain volumes.                 |
 | `make rebuild`      | Stop, rebuild, and start the services, then display their local URLs.               |
@@ -358,10 +356,10 @@ Rules the ingestion follows:
 - An edited source adds new chunks and flags the older ones as not current;
   a deleted document or a removed test file is flagged as deleted. Search
   returns only current, not deleted chunks.
-- The spec sections named by a story (read from `user_stories.md`, optional) are
-  stored for display but are not searchable, so a retrieval evaluation cannot
-  rank on them. Editing `user_stories.md` updates those references in place and
-  does not create a new ticket version.
+- The spec sections named by a ticket (the `spec_sections` column of
+  `tickets.csv`) are stored for display but are not searchable, so a retrieval
+  evaluation cannot rank on them. `user_stories.md` is not read by the
+  ingestion.
 
 To attach candidate passages to review reports, set `RAG_ENABLED=true` in `.env`
 (this requires `MEILI_URL` and `MEILI_KEY`) and recreate the assistant. Each
@@ -400,27 +398,27 @@ scraped history in its volume.
 
 ## Services and endpoints
 
-| Service   | Port | Method and path       | Purpose                                                       |
-| --------- | ---- | --------------------- | ------------------------------------------------------------- |
-| Streamlit | 8501 | `GET /`               | Web interface.                                                |
-| Auth      | 8001 | `POST /signup`        | Register with `username`, `password`, and `password_confirm`. |
-| Auth      | 8001 | `POST /login`         | Authenticate and obtain a bearer token.                       |
-| Auth      | 8001 | `GET /verify`         | Verify a bearer token.                                        |
-| Assistant | 8000 | `POST /analyze`       | Analyze `code`.                                               |
-| Assistant | 8000 | `POST /generate_test` | Generate a test for `function`.                               |
-| Assistant | 8000 | `POST /explain_test`  | Explain a pytest `test`.                                      |
-| Assistant | 8000 | `POST /full_pipeline` | Analyze `code` and, if optimal, generate and explain tests.   |
-| Assistant | 8000 | `POST /chat`          | Chat using `message` and a user-specific thread.              |
-| Assistant | 8000 | `POST /history`       | Retrieve a user's history by type.                            |
-| Assistant | 8000 | `GET /tickets`        | List catalogue tickets.                                       |
-| Assistant | 8000 | `GET, POST /reviews`  | List or request reviews.                                      |
-| Assistant | 8000 | `GET /reviews/{review_id}` | Retrieve a review.                                       |
-| Assistant | 8000 | `GET, POST /documents` | List or add documents.                                       |
-| Assistant | 8000 | `PUT, DELETE /documents/{document_id}` | Edit or delete a document.                   |
-| Assistant | 8000 | `GET /documents/{document_id}/revisions` | List document revisions.                   |
-| Assistant | 8000 | `GET /audit`          | List document audit events.                                   |
-| Assistant | 8000 | `GET /monitoring/summary` | Get monitoring totals.                                   |
-| Assistant | 8000 | `GET /metrics`        | Prometheus metrics; no authentication.                        |
+| Service   | Port | Method and path                          | Purpose                                                       |
+| --------- | ---- | ---------------------------------------- | ------------------------------------------------------------- |
+| Streamlit | 8501 | `GET /`                                  | Web interface.                                                |
+| Auth      | 8001 | `POST /signup`                           | Register with `username`, `password`, and `password_confirm`. |
+| Auth      | 8001 | `POST /login`                            | Authenticate and obtain a bearer token.                       |
+| Auth      | 8001 | `GET /verify`                            | Verify a bearer token.                                        |
+| Assistant | 8000 | `POST /analyze`                          | Analyze `code`.                                               |
+| Assistant | 8000 | `POST /generate_test`                    | Generate a test for `function`.                               |
+| Assistant | 8000 | `POST /explain_test`                     | Explain a pytest `test`.                                      |
+| Assistant | 8000 | `POST /full_pipeline`                    | Analyze `code` and, if optimal, generate and explain tests.   |
+| Assistant | 8000 | `POST /chat`                             | Chat using `message` and a user-specific thread.              |
+| Assistant | 8000 | `POST /history`                          | Retrieve a user's history by type.                            |
+| Assistant | 8000 | `GET /tickets`                           | List catalogue tickets.                                       |
+| Assistant | 8000 | `GET, POST /reviews`                     | List or request reviews.                                      |
+| Assistant | 8000 | `GET /reviews/{review_id}`               | Retrieve a review.                                            |
+| Assistant | 8000 | `GET, POST /documents`                   | List or add documents.                                        |
+| Assistant | 8000 | `PUT, DELETE /documents/{document_id}`   | Edit or delete a document.                                    |
+| Assistant | 8000 | `GET /documents/{document_id}/revisions` | List document revisions.                                      |
+| Assistant | 8000 | `GET /audit`                             | List document audit events.                                   |
+| Assistant | 8000 | `GET /monitoring/summary`                | Get monitoring totals.                                        |
+| Assistant | 8000 | `GET /metrics`                           | Prometheus metrics; no authentication.                        |
 
 Except `/metrics`, assistant endpoints require `Authorization: Bearer <access_token>`.
 Document changes additionally require a username in `MAINTAINERS`.

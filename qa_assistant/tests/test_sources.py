@@ -1,7 +1,11 @@
 """Hold-out guardrail and checks against the real catalogue files."""
 
+import csv
+import re
+
 import pytest
 
+from backend.adapters.catalog.tickets import CatalogueError, CatalogueTicketSource
 from backend.api.assistant_api.core.config import ASSISTANT_ROOT, Settings
 from backend.api.assistant_api.core.sources import SourceNotAllowed, SourceReader
 from backend.api.assistant_api.workflow.ambiguity import clarification_question
@@ -63,3 +67,58 @@ def test_catalogue_is_read_completely(tmp_path):
         if clarification_question(criterion.text)
     ]
     assert sorted(flagged) == ["AC-109-1", "AC-110-1", "AC-111-1"]
+
+
+def test_ticket_csv_spec_sections_match_user_stories():
+    catalogue = ASSISTANT_ROOT / "docs" / "data"
+    with (catalogue / "tabular_data" / "tickets.csv").open(
+        encoding="utf-8", newline=""
+    ) as file:
+        rows = list(csv.DictReader(file))
+    text = (catalogue / "source_documents" / "user_stories.md").read_text(
+        encoding="utf-8"
+    )
+    sections = {
+        ticket_id: re.findall(r"§\s*(\d+(?:\.\d+)*)", heading)
+        for ticket_id, heading in re.findall(
+            r"(?m)^## (TX-\d+):([^\n]*)$", text
+        )
+    }
+
+    assert {row["ticket_id"] for row in rows} == sections.keys()
+    for row in rows:
+        references = [
+            section.strip() for section in row["spec_sections"].split("|")
+            if section.strip()
+        ]
+        assert all(re.fullmatch(r"§\d+(?:\.\d+)*", ref) for ref in references)
+        assert [ref[1:] for ref in references] == sections[row["ticket_id"]]
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["5.1", "§5.1 | invalid", "§5.1 |", "§5.1, §5.2"],
+)
+def test_ticket_catalogue_rejects_malformed_section_references(tmp_path, field):
+    path = tmp_path / "tabular_data" / "tickets.csv"
+    path.parent.mkdir()
+    with path.open("w", encoding="utf-8", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(
+            ["ticket_id", "title", "story", "acceptance_criteria", "module", "priority", "status", "spec_sections"]
+        )
+        writer.writerow(["TX-1", "Title", "Story", "AC-1-1: Test", "api", "high", "open", field])
+    source = CatalogueTicketSource(tmp_path, SourceReader([tmp_path]))
+
+    with pytest.raises(CatalogueError, match="Unreadable spec section in TX-1"):
+        source.all()
+
+
+def test_ticket_catalogue_requires_spec_sections_column(tmp_path):
+    path = tmp_path / "tabular_data" / "tickets.csv"
+    path.parent.mkdir()
+    path.write_text("ticket_id,title\n", encoding="utf-8")
+    source = CatalogueTicketSource(tmp_path, SourceReader([tmp_path]))
+
+    with pytest.raises(CatalogueError, match="Missing column.*spec_sections"):
+        source.all()
