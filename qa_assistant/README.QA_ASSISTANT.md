@@ -325,6 +325,51 @@ aarch64 hosts, set `TEI_IMAGE` in `.env` to the arm64 tag shown in
 tag comes from the upstream image table and has not been pulled in this
 repository's CI.
 
+### Retrieval: ingestion and search
+
+Retrieval is lexical (Meilisearch keyword ranking). Embeddings are not written
+or used yet. Start the stack and fill the index:
+
+```bash
+make rag-up    # Meilisearch, index setup, TEI
+make ingest    # run on the host against http://localhost:7700
+```
+
+`make ingest` is safe to repeat: chunk ids are built from the source and its
+version, so unchanged content is written again as the same documents.
+Set `MEILI_URL_HOST` if Meilisearch is published elsewhere. It prints a JSON
+summary (counts, notes and errors only, never document text) and exits non-zero
+when a source could not be read.
+
+| Source | Chunk | Version |
+| --- | --- | --- |
+| `docs/FUNCTIONAL_SPEC.md` | one per numbered section, its own text only | revision number from the document store |
+| `user_stories.md` with `tickets.csv` | one per ticket and one per criterion, wording unchanged | hash of both files |
+| `tests/*.py` | one per test, fixture and helper, decorators included | hash of the file; the checkout commit is stored as `sha` |
+
+Rules the ingestion follows:
+
+- It reads only through the source allowlist (`build_reader` in
+  `workflow/factory.py`). It never walks `docs/data`, and a held-out file or an
+  `REF-` identifier in a chunk stops the run (`HeldOutDocument`).
+- An edited source adds new chunks and flags the older ones as not current;
+  a deleted document or a removed test file is flagged as deleted. Search
+  returns only current, not deleted chunks.
+- The spec sections named by a story are stored for display but are not
+  searchable, so a retrieval evaluation cannot rank on them.
+
+To attach candidate passages to review reports, set `RAG_ENABLED=true` in `.env`
+(this requires `MEILI_URL` and `MEILI_KEY`) and recreate the assistant. Each
+criterion then lists up to three specification passages and three test
+candidates with their source, version, `sha` and lines. They are found by text
+search on the criterion wording and are **candidates, not evidence**: coverage
+is still reported as `uncertain` until the assertions are inspected. If the
+search service is unreachable, the review continues and a note says so.
+
+The index tests also run against a real Meilisearch when
+`MEILI_TEST_URL` and `MEILI_TEST_KEY` point to a disposable instance; otherwise
+those cases are skipped. Retrieval quality has not been measured yet.
+
 ### Model fallback
 
 `router_settings.fallbacks` in `litellm/config.yaml` retries `groq-gpt-oss` on
