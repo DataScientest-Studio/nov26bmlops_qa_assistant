@@ -1,8 +1,110 @@
 services:
+  meilisearch:
+    image: getmeili/meilisearch:v1.16
+    ports:
+      - "7700:7700"
+    environment:
+      MEILI_MASTER_KEY: "${MEILI_KEY:-qa-assistant-meili-key-1234567890}"
+    volumes:
+      - meili_data:/meili_data
+    networks:
+      - app_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7700/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  meili-init:
+    image: curlimages/curl:8.4.0
+    depends_on:
+      meilisearch:
+        condition: service_healthy
+    environment:
+      MEILI_URL: "http://meilisearch:7700"
+      MEILI_KEY: "${MEILI_KEY:-qa-assistant-meili-key-1234567890}"
+      EMBED_DIM: "${EMBED_DIM:-384}"
+      MEILI_INDEX: "${MEILI_INDEX:-qa_rag}"
+    volumes:
+      - ./scripts/meili-init.sh:/meili-init.sh:ro
+    command: ["/bin/sh", "/meili-init.sh"]
+    networks:
+      - app_network
+    restart: "no"
+
+  tei-embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-latest
+    platform: linux/amd64
+    environment:
+      HF_HUB_ENABLE_HF_TRANSFER: "1"
+      HUGGINGFACE_HUB_CACHE: "/data"
+      HF_HOME: "/data"
+    volumes:
+      - tei_model_cache:/data
+    command: ["--model-id", "BAAI/bge-small-en-v1.5", "--hostname", "0.0.0.0"]
+    networks:
+      - app_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - app_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  litellm:
+    image: ghcr.io/berriai/litellm:v1.104.0
+    ports:
+      - "4000:4000"
+    environment:
+      LITELLM_MASTER_KEY: "${PROXY_KEY:-qa-assistant-proxy-key-1234567890}"
+      GROQ_API_KEY: "${GROQ_API_KEY}"
+      LANGSMITH_API_KEY: "${LANGSMITH_API_KEY:-}"
+      LANGSMITH_PROJECT: "${LANGSMITH_PROJECT:-ragops}"
+      LANGSMITH_BASE_URL: "${LANGSMITH_BASE_URL:-https://api.smith.langchain.com}"
+    volumes:
+      - ./litellm/config.yaml:/app/config.yaml:ro
+    command: ["--config", "/app/config.yaml"]
+    depends_on:
+      tei-embeddings:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - app_network
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness')",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
   auth:
     build:
       context: .
-      dockerfile: src/api/authentification/Dockerfile.auth
+      dockerfile: backend/api/authentication_api/Dockerfile.auth
     environment:
       DEV_AUTH_USERNAME: "${DEV_AUTH_USERNAME:-}"
       DEV_AUTH_PASSWORD: "${DEV_AUTH_PASSWORD:-}"
@@ -14,19 +116,33 @@ services:
     networks:
       - app_network
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/openapi.json', timeout=3)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/openapi.json', timeout=3)",
+        ]
       interval: 5s
       timeout: 5s
       retries: 12
 
-  main:
+  assistant:
     build:
       context: .
-      dockerfile: src/api/assistant/Dockerfile.main
+      dockerfile: backend/api/assistant_api/Dockerfile.assistant
     ports:
       - "8000:8000"
     depends_on:
       auth:
+        condition: service_healthy
+      meili-init:
+        condition: service_completed_successfully
+      litellm:
+        condition: service_healthy
+      tei-embeddings:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     networks:
       - app_network
@@ -35,10 +151,35 @@ services:
     environment:
       AUTH_URL: "http://auth:8001"
       CHECKPOINT_DATABASE_PATH: "/data/checkpoints.sqlite3"
+      WORKFLOW_DATABASE_PATH: "/data/workflow.sqlite3"
+      SUT_CHECKOUT_PATH: "/sut"
+      CATALOGUE_PATH: "/catalogue"
+      SUT_REVISION: "${SUT_REVISION:-}"
+      MAINTAINERS: "${MAINTAINERS:-}"
+      MEILI_URL: "http://meilisearch:7700"
+      MEILI_KEY: "${MEILI_KEY:-qa-assistant-meili-key-1234567890}"
+      MEILI_INDEX: "${MEILI_INDEX:-qa_rag}"
+      PROXY_URL: "http://litellm:4000"
+      PROXY_KEY: "${PROXY_KEY:-qa-assistant-proxy-key-1234567890}"
+      REDIS_URL: "redis://redis:6379"
+      EMBEDDING_MODEL_NAME: "${EMBEDDING_MODEL_NAME:-local-embeddings}"
+      EMBED_DIM: "${EMBED_DIM:-384}"
+      CHAT_MODEL: "${LITELLM_MODEL:-groq-gpt-oss}"
     volumes:
       - history_data:/data
+      # Only what the workflow may read; held-out evaluation data is not mounted.
+      - ../docs/FUNCTIONAL_SPEC.md:/sut/docs/FUNCTIONAL_SPEC.md:ro
+      - ../tests:/sut/tests:ro
+      - ./docs/data/tabular_data:/catalogue/tabular_data:ro
+      - ./docs/data/source_documents:/catalogue/source_documents:ro
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=3)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=3)",
+        ]
       interval: 5s
       timeout: 5s
       retries: 12
@@ -46,17 +187,29 @@ services:
   streamlit:
     build:
       context: .
-      dockerfile: src/Dockerfile.streamlit
+      dockerfile: frontend/Dockerfile.streamlit
     ports:
       - "8501:8501"
     depends_on:
       auth:
         condition: service_healthy
-      main:
+      assistant:
         condition: service_healthy
     environment:
       AUTH_URL: "http://auth:8001"
-      API_URL: "http://main:8000"
+      API_URL: "http://assistant:8000"
+    networks:
+      - app_network
+
+  prometheus:
+    profiles:
+      - monitoring
+    image: prom/prometheus:v3.16.0
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
     networks:
       - app_network
 
@@ -69,13 +222,13 @@ services:
     depends_on:
       auth:
         condition: service_healthy
-      main:
+      assistant:
         condition: service_healthy
     environment:
       RUN_CONTAINER_TESTS: "true"
       RUN_LLM_CONTAINER_TESTS: "${RUN_LLM_CONTAINER_TESTS:-false}"
       AUTH_URL: "http://auth:8001"
-      API_URL: "http://main:8000"
+      API_URL: "http://assistant:8000"
     networks:
       - app_network
 
@@ -86,3 +239,7 @@ networks:
 volumes:
   auth_data:
   history_data:
+  meili_data:
+  redis_data:
+  tei_model_cache:
+  prometheus_data:

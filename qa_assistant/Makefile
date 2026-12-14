@@ -1,32 +1,78 @@
 # Makefile
 
-.PHONY: up down build rebuild logs test tests requirements
+.PHONY: up down build rebuild logs test tests requirements demo monitoring
+
+# Commit of the inspected checkout, recorded in review reports.
+export SUT_REVISION ?= $(shell git rev-parse HEAD 2>/dev/null)
+
+.DEFAULT_GOAL := up
+
+define show_urls
+	@printf '%s\n' '' \
+		'✅ Services started. Available URLs:' \
+		'   Streamlit:        http://localhost:8501' \
+		'   Assistant API:    http://localhost:8000/docs' \
+		'   Authentication:   http://localhost:8001/docs' \
+		'   LiteLLM:          http://localhost:4000' \
+		'   Meilisearch:      http://localhost:7700' \
+		'   Prometheus:       http://localhost:9090 (optional; start with make monitoring)' \
+		'   TEI and Redis are available only inside the Docker network.'
+endef
+
+help:
+	@printf '%s\n' \
+		'🚕 QA Assistant commands:' \
+		'   make up            Start services and show URLs' \
+		'   make down          Stop services (keep volumes)' \
+		'   make build         Build service images' \
+		'   make rebuild       Stop, build, and start services' \
+		'   make logs          Follow service logs' \
+		'   make tests         Build and run tests' \
+		'   make requirements  Regenerate service requirements'
 
 up:
-	docker compose up -d auth main streamlit
+	@echo "🚀 Starting QA Assistant services..."
+	docker compose up -d auth assistant streamlit
+	$(show_urls)
 
 down:
-	docker compose down
+	@echo "⏹️  Stopping QA Assistant services..."
+	docker compose --profile monitoring down
 
 build:
+	@echo "🏗️  Building service images..."
 	docker compose build
 
 rebuild:
+	@echo "🔄 Rebuilding QA Assistant services..."
 	docker compose down
 	docker compose build
 	docker compose up -d
+	$(show_urls)
 
 logs:
+	@echo "📄 Following service logs..."
 	docker compose logs -f --tail=50
 
+# Prometheus on http://localhost:9090, scraping the assistant API.
+monitoring:
+	docker compose --profile monitoring up -d prometheus
+	@echo "Prometheus: http://localhost:9090"
+
+# Simulated review of TX-101, TX-109 and TX-999; no service or model needed.
+demo:
+	uv run python -m backend.api.assistant_api.workflow.demo
+
 tests:
-	docker compose up -d --build auth main
+	@echo "🧪 Running tests..."
+	docker compose up -d --build auth assistant
 	docker compose run --build --rm tests
-	docker compose stop auth main
+	docker compose stop auth assistant
 
 # Regenerate each service requirements.txt from pyproject.toml (uv.lock versions)
 requirements:
+	@echo "📦 Regenerating service requirements..."
 	uv lock
-	uv export --frozen --no-default-groups --group auth --no-hashes --no-emit-project -o src/api/authentification/requirements.txt
-	uv export --frozen --no-default-groups --group assistant --no-hashes --no-emit-project -o src/api/assistant/requirements.txt
-	uv export --frozen --no-default-groups --group streamlit --no-hashes --no-emit-project -o src/requirements.txt
+	uv export --frozen --no-default-groups --group auth --no-hashes --no-emit-project -o backend/api/authentication_api/requirements.txt
+	uv export --frozen --no-default-groups --group assistant --no-hashes --no-emit-project -o backend/api/assistant_api/requirements.txt
+	uv export --frozen --no-default-groups --group streamlit --no-hashes --no-emit-project -o frontend/requirements.txt

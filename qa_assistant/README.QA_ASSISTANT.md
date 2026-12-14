@@ -12,96 +12,55 @@ before use.
 
 ## Project structure
 
-The tree below shows the project structure, excluding `.gitkeep` placeholders.
+The active application is organized as follows (individual route, agent, UI,
+and test files and `.gitkeep` placeholders are omitted):
 
 ```text
 qa_assistant/
-├── .dockerignore
-├── .env.example                         # Assistant configuration template
-├── .gitignore
-├── .python-version
-├── .vscode/
-│   └── settings.json
-├── Dockerfile.test
-├── Makefile
-├── README.QA_ASSISTANT.md
-├── docker-compose.yml
-├── docs/
-│   └── data/
-│       ├── draft_roadmap.md
-│       ├── evaluation_sets/
-│       │   └── reference_cases.csv
-│       ├── project_brief.md
-│       ├── proposals/
-│       │   ├── original_brief.pdf
-│       │   ├── proposal_salar_01.12.md
-│       │   └── proposal_serhat_25.11.md
-│       ├── source_documents/
-│       │   ├── team_context.md
-│       │   └── user_stories.md
-│       └── tabular_data/
-│           ├── bug_history.csv
-│           ├── module_test_map.csv
-│           └── tickets.csv
-├── evaluation/                          # Reserved for evaluation scripts and results
-├── monitoring/                          # Reserved for monitoring configuration
-├── pyproject.toml
-├── qa_assistant.code-workspace
-├── src/
-│   ├── Dockerfile.streamlit
-│   ├── adapters/                        # Reserved for external service integrations
-│   │   ├── github/
-│   │   ├── jira/
-│   │   └── slack/
-│   ├── agents/                          # Analysis, chat, and test agents
-│   │   ├── analyze_agent.py
-│   │   ├── chat_agent.py
-│   │   ├── explain_agent.py
-│   │   └── generate_agent.py
-│   ├── api/
-│   │   ├── assistant/                   # Assistant API service
-│   │   │   ├── Dockerfile.main
+├── backend/
+│   ├── adapters/
+│   │   ├── catalog/             # Simulated ticket source
+│   │   ├── github/              # Reserved
+│   │   ├── jira/                # Reserved
+│   │   └── slack/               # Reserved
+│   └── api/
+│   │   ├── assistant_api/
+│   │   │   ├── agents/          # Analysis, chat, and test agents
+│   │   │   ├── core/            # Configuration, clients, LLM, schemas, sources
+│   │   │   ├── domain/          # Tickets, reviews, and reports
+│   │   │   ├── memory/          # Conversation and pipeline history
+│   │   │   ├── observability/   # HTTP and LLM metrics
+│   │   │   ├── prompts/
+│   │   │   ├── routes/
+│   │   │   ├── services/        # Reserved
+│   │   │   ├── store/           # SQLite reviews and versioned documents
+│   │   │   ├── utils/           # Reserved
+│   │   │   ├── workflow/        # Ticket review processing
+│   │   │   ├── Dockerfile.assistant
 │   │   │   ├── main.py
 │   │   │   └── requirements.txt
-│   │   └── authentification/            # Authentication API service
+│   │   └── authentication_api/
+│   │       ├── core/
+│   │       ├── routes/
 │   │       ├── Dockerfile.auth
-│   │       ├── auth.py
+│   │       ├── main.py
 │   │       └── requirements.txt
-│   ├── app.py                           # Streamlit entry point
-│   ├── core/
-│   │   ├── chains.py
-│   │   ├── llm.py
-│   │   └── schemas.py
-│   ├── memory/
-│   │   └── memory.py
-│   ├── prompts/
-│   │   └── prompts.py
-│   ├── rag/                             # Reserved for retrieval-augmented generation
-│   ├── requirements.txt
+├── docs/data/                   # Catalogue, source documents, evaluation data
+├── frontend/
 │   ├── streamlit_ui/
-│   │   ├── __init__.py
-│   │   ├── api.py
-│   │   ├── auth.py
-│   │   ├── chat.py
-│   │   ├── features.py
-│   │   ├── history.py
-│   │   └── render.py
-│   └── workflow/                        # Reserved for workflow orchestration
-├── tests/
-│   ├── conftest.py
-│   ├── demo.py
-│   ├── test_assistant_api.py
-│   ├── test_auth_api.py
-│   ├── test_chat_agent.py
-│   ├── test_container_integration.py
-│   ├── test_full_pipeline.py
-│   ├── test_history_timestamps.py
-│   ├── test_input_validation.py
-│   ├── test_persistence.py
-│   ├── test_prompts.py
-│   ├── test_schemas.py
-│   ├── test_service_auth.py
-│   └── test_streamlit_app.py
+│   ├── app.py
+│   ├── Dockerfile.streamlit
+│   └── requirements.txt
+├── litellm/config.yaml
+├── monitoring/prometheus.yml
+├── scripts/meili-init.sh
+├── tests/                       # Assistant tests
+├── docker-compose.yml
+├── Dockerfile.test
+├── Makefile
+├── pyproject.toml
+├── qa_assistant.code-workspace
+├── README.QA_ASSISTANT.md
 └── uv.lock
 ```
 
@@ -124,8 +83,8 @@ repository. When using it:
 - Run this README's commands from that directory. For example, `make tests`
   uses the assistant's Makefile and `uv run pytest tests` uses its project.
 - Paths relative to the workspace root do not need a `qa_assistant/` prefix:
-  use `src/app.py` or `tests/test_schemas.py`, not
-  `qa_assistant/src/app.py`. Relative paths in a terminal resolve from its
+  use `frontend/app.py` or `tests/test_schemas.py`, not
+  `qa_assistant/frontend/app.py`. Relative paths in a terminal resolve from its
   current directory, which may change after `cd`.
 - The repository root is the parent directory (`..`), so its files are outside
   the workspace Explorer. For example, its Makefile is `../Makefile`; it is
@@ -158,11 +117,28 @@ the template inside `qa_assistant/` for the assistant.
 
    ```dotenv
    GROQ_API_KEY=<your_groq_api_key>
+   LITELLM_MODEL=groq-gpt-oss
+   PROXY_KEY=<your_local_litellm_master_key>
+   MEILI_KEY=<your_local_meilisearch_master_key>
+   EMBED_DIM=384
    CHAT_MODEL=groq:openai/gpt-oss-120b
    LANGSMITH_TRACING=false
    ```
 
    Remove or comment out the unused placeholder lines from `.env.example`.
+   `CHAT_MODEL` is used for direct provider calls outside Docker. Inside
+   Docker Compose, `LITELLM_MODEL` selects a model name from LiteLLM's
+   `litellm/config.yaml`.
+   Set both `PROXY_URL` and `PROXY_KEY` to use LiteLLM. If neither is set,
+   the assistant uses `CHAT_MODEL` directly; setting only one is an error.
+   Configuration is validated in `backend/api/assistant_api/core/config.py`.
+   Workflow settings also use this file: `SUT_CHECKOUT_PATH`, `CATALOGUE_PATH`,
+   and `WORKFLOW_DATABASE_PATH` default locally to the repository root,
+   `qa_assistant/docs/data`, and `qa_assistant/.data/workflow.sqlite3`.
+   The workflow creates the database parent directory when necessary. Docker
+   Compose overrides these paths with `/sut`, `/catalogue`, and
+   `/data/workflow.sqlite3`. Set `SUT_REVISION` optionally and `MAINTAINERS`
+   to comma-separated usernames.
    `CHAT_MODEL` is optional and defaults to the value shown above. To enable
    LangSmith tracing, set `LANGSMITH_TRACING=true` and configure
    `LANGSMITH_API_KEY` and, if needed, `LANGSMITH_ENDPOINT` and
@@ -193,11 +169,54 @@ the template inside `qa_assistant/` for the assistant.
 After changing `.env`, recreate the services to apply the new configuration:
 
 ```bash
-docker compose up -d --force-recreate auth main streamlit
+docker compose up -d --force-recreate auth assistant streamlit
 ```
 
 Recreating auth invalidates active tokens; sign in again. Persistent data is
 retained in Docker volumes.
+
+Compose runs `backend.api.authentication_api.main:app` and
+`backend.api.assistant_api.main:app`, both with separate endpoint routers.
+The Dockerfiles use generated requirements files under `backend/` and `frontend/`;
+regenerate them with `make requirements` after changing dependencies.
+Checkpoints created before the backend migration may contain old schema paths
+and are not supported by the new layout.
+
+### Shared backend clients
+
+Use the factories in `backend/api/assistant_api/core/clients.py` when adding
+Meilisearch or Redis functionality:
+
+```python
+from backend.api.assistant_api.core.clients import (
+    create_meili_client,
+    create_redis_client,
+)
+
+meili = create_meili_client()
+redis_client = create_redis_client()
+```
+
+Each call creates a client using the validated environment settings. Configure
+both `MEILI_URL` and `MEILI_KEY` for Meilisearch, and `REDIS_URL` for Redis;
+missing settings raise an error. Reuse clients within their owning service's
+lifecycle and close the Redis client when finished. Creating a client does not
+verify that the service is reachable. These synchronous clients are intended for
+synchronous code; avoid blocking the event loop in async routes.
+
+### Assistant logging
+
+The assistant configures its `qa_assistant` logger at startup and writes JSON
+records to standard error. Set `LOG_LEVEL` to `DEBUG`, `INFO`, `WARNING`,
+`ERROR`, or `CRITICAL` (default: `INFO`). Uvicorn and other services keep their
+own logging configuration.
+
+Use the shared `qa_assistant` logger for application events. Messages and the
+optional `operation` and `error_type` fields must contain only non-sensitive
+information: never log code, prompts, tokens, credentials, or exception text.
+Other `extra` fields and exception tracebacks are not included in these JSON
+records. The existing HTTP error responses may still contain exception text;
+the logging format does not change those responses.
 
 ## Using the assistant
 
@@ -213,21 +232,88 @@ analysis marks code without one as optimal, the pipeline returns HTTP 422
 instead of generating a test. Generated tests are returned as text, not run by
 the assistant; review and run them separately.
 
+## Ticket review
+
+`POST /reviews` prepares a review of a catalogue ticket by reading its
+acceptance criteria, citing the specification sections named by the ticket,
+and listing existing tests without running them. The tracker is simulated:
+tickets come from `docs/data/`, not GitHub. An optional `issue_number` is
+recorded, but does not fetch a GitHub issue.
+
+This is early processing, not a RAG assessment: it does not call a model,
+assess coverage, or generate or run tests. Every criterion is currently
+reported as `uncertain`. Ambiguity detection uses a short phrase list; an
+unflagged criterion is not necessarily clear.
+
+| Resulting status | Meaning |
+| --- | --- |
+| `awaiting_assessment` | Inputs are prepared; test assertions have not been assessed. |
+| `awaiting_clarification` | At least one criterion needs clarification. |
+| `blocked` | The ticket is unknown, a required source is unavailable, or processing failed. |
+
+For repeated review requests, an `Idempotency-Key` returns the same review for
+the same user and request. The workflow reads the specification, `../tests`,
+and the catalogue's `tabular_data/` and `source_documents/` folders through an
+allowlisted reader. Held-out evaluation data is not mounted into the container.
+
+To run a local simulated review of TX-101, TX-109 and TX-999 without a server
+or model call:
+
+```bash
+make demo
+```
+
+The **Ticket review** and **Monitoring** pages are available in the Streamlit
+sidebar after signing in.
+
+## Documents
+
+Document edits create immutable revisions; deletion marks a document as
+deleted while retaining its revisions. Changes are recorded in an append-only
+audit log. Only usernames in `MAINTAINERS` can add, edit or delete documents;
+any authenticated user can read documents, revisions and audit events.
+
+Reviews cite the stored revision matching `../docs/FUNCTIONAL_SPEC.md` in the
+checkout. Editing a document through the API does not change that file or what
+the workflow reads from it. Deleting the stored specification blocks new
+reviews rather than automatically restoring it.
+
 ## Makefile commands
 
 | Command             | Purpose                                                                             |
 | ------------------- | ----------------------------------------------------------------------------------- |
+| `make help`         | Show available commands.                                                            |
 | `make build`        | Build service images.                                                               |
-| `make up`           | Start the authentication, assistant, and Streamlit services.                        |
+| `make up`           | Start services and display their local URLs.                                         |
 | `make down`         | Stop and remove the Compose containers and network; retain volumes.                 |
-| `make rebuild`      | Stop, rebuild, and start the services.                                              |
+| `make rebuild`      | Stop, rebuild, and start the services, then display their local URLs.               |
 | `make logs`         | Follow service logs.                                                                |
 | `make tests`        | Build and run the test suite, then stop the auth and assistant services on success. |
 | `make requirements` | Resolve dependencies and regenerate service requirements files.                     |
+| `make demo`         | Run the simulated ticket review demo locally.                                       |
+| `make monitoring`   | Start Prometheus.                                                                   |
 
 `make tests` starts the auth and assistant services and stops them after a
 successful run, including if they were already running. A failing run may leave
 them running.
+
+`make up` and `make rebuild` display URLs after Compose starts the services;
+this does not verify that every model request will succeed. TEI and Redis are
+available only within the Docker network.
+
+### Optional monitoring
+
+Start the application with `make up`, then start Prometheus with
+`docker compose --profile monitoring up -d prometheus`.
+Its UI is available at [http://localhost:9090](http://localhost:9090), bound
+only to localhost. Its data is retained in the `prometheus_data` volume.
+Prometheus scrapes the assistant at `/metrics`, which is unauthenticated and
+contains aggregate counts. HTTP request metrics and completed review outcomes
+are recorded, as are LLM calls and available token usage. Set both
+`LLM_INPUT_COST_PER_MTOK` and `LLM_OUTPUT_COST_PER_MTOK` to estimate model
+costs. The authentication service is not currently monitored.
+API counters reset when the assistant process restarts; Prometheus retains
+scraped history in its volume.
 
 ## Services and endpoints
 
@@ -243,11 +329,31 @@ them running.
 | Assistant | 8000 | `POST /full_pipeline` | Analyze `code` and, if optimal, generate and explain tests.   |
 | Assistant | 8000 | `POST /chat`          | Chat using `message` and a user-specific thread.              |
 | Assistant | 8000 | `POST /history`       | Retrieve a user's history by type.                            |
+| Assistant | 8000 | `GET /tickets`        | List catalogue tickets.                                       |
+| Assistant | 8000 | `GET, POST /reviews`  | List or request reviews.                                      |
+| Assistant | 8000 | `GET /reviews/{review_id}` | Retrieve a review.                                       |
+| Assistant | 8000 | `GET, POST /documents` | List or add documents.                                       |
+| Assistant | 8000 | `PUT, DELETE /documents/{document_id}` | Edit or delete a document.                   |
+| Assistant | 8000 | `GET /documents/{document_id}/revisions` | List document revisions.                   |
+| Assistant | 8000 | `GET /audit`          | List document audit events.                                   |
+| Assistant | 8000 | `GET /monitoring/summary` | Get monitoring totals.                                   |
+| Assistant | 8000 | `GET /metrics`        | Prometheus metrics; no authentication.                        |
 
-All assistant endpoints require `Authorization: Bearer <access_token>`. For
-requests with `session_id`, use the authenticated username; chat requires
+Except `/metrics`, assistant endpoints require `Authorization: Bearer <access_token>`.
+Document changes additionally require a username in `MAINTAINERS`.
+Review and document writes accept an optional `Idempotency-Key` header, but
+document deletion does not currently enforce key reuse conflicts, and
+document writes that make no change do not reserve new keys.
+For requests with `session_id`, use the authenticated username; chat requires
 `config.configurable.thread_id` to equal `chat:<username>`. Tokens expire after
 eight hours.
+
+Compose also starts LiteLLM at `4000`, Meilisearch at `7700`, TEI embeddings,
+and Redis. The assistant sends LiteLLM model requests through
+`http://litellm:4000/v1`; LiteLLM uses Groq and local TEI based on
+`litellm/config.yaml`. Meilisearch creates the `qa_rag` index with
+384-dimension user-provided embeddings. RAG ingest and retrieval endpoints are
+not implemented by this infrastructure layer yet.
 
 Before model calls, invalid Python syntax returns HTTP 422; test generation
 requires a function or named lambda, test explanation requires a pytest test,
@@ -427,7 +533,14 @@ invalidates active tokens, so users must sign in again. Outside Docker, user
 and checkpoint stores remain in memory unless `AUTH_DATABASE_PATH` and
 `CHECKPOINT_DATABASE_PATH` point to SQLite files in existing directories.
 
-The Streamlit entry point is `src/app.py`; UI modules are in `src/streamlit_ui/`.
+Reviews, document revisions and audit events are stored in
+`workflow.sqlite3` in the `history_data` volume, or at
+`qa_assistant/.data/workflow.sqlite3` by default outside Docker. Override this
+with `WORKFLOW_DATABASE_PATH`. `make` passes the current Git commit as
+`SUT_REVISION`; inspected test files are also identified by content hashes, so
+uncommitted changes may differ from that commit.
+
+The Streamlit entry point is `frontend/app.py`; UI modules are in `frontend/streamlit_ui/`.
 Editor inputs remain available while navigating within a session; **Clear**
 empties the current editor without removing its result.
 
