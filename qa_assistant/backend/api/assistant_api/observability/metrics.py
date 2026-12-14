@@ -64,6 +64,12 @@ class Metrics:
             ["model"],
             registry=self.registry,
         )
+        self.llm_fallbacks = Counter(
+            "qa_llm_fallbacks",
+            "Model calls answered by a fallback model of the proxy",
+            ["model"],
+            registry=self.registry,
+        )
         self.reviews = Counter(
             "qa_reviews", "Reviews processed", ["status"], registry=self.registry
         )
@@ -141,6 +147,7 @@ class Metrics:
                     round(total("qa_llm_cost_usd_total"), 6) if priced > 0 else None
                 ),
                 "unpriced_calls": int(unpriced),
+                "fallbacks": int(total("qa_llm_fallbacks_total")),
             },
             "reviews": {
                 s.labels["status"]: int(s.value) for s in samples["qa_reviews_total"]

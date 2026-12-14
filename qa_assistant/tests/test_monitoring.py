@@ -54,6 +54,39 @@ def test_prices_come_only_from_configuration(env, expected):
     assert configured_prices(env) == expected
 
 
+def call_with_metadata(metrics, metadata):
+    model = GenericFakeChatModel(
+        messages=iter(
+            [AIMessage(content="hello", usage_metadata=USAGE, response_metadata=metadata)]
+        ),
+        callbacks=[LLMMetricsHandler(metrics, "fake", None)],
+    )
+    model.invoke("hi")
+    return metrics.summary()["llm"]
+
+
+def test_proxy_fallback_is_counted():
+    llm = call_with_metadata(
+        Metrics(),
+        {"model_name": "openai/gpt-oss-120b", "headers": {"X-LiteLLM-Attempted-Fallbacks": "1"}},
+    )
+
+    assert llm["fallbacks"] == 1
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {},
+        {"headers": {}},
+        {"headers": {"x-litellm-attempted-fallbacks": "0"}},
+        {"headers": {"x-litellm-attempted-fallbacks": "not-a-number"}},
+    ],
+)
+def test_calls_without_fallback_are_not_counted(metadata):
+    assert call_with_metadata(Metrics(), metadata)["fallbacks"] == 0
+
+
 def test_failed_model_calls_are_counted():
     metrics = Metrics()
 

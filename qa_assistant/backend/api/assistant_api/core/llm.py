@@ -18,6 +18,8 @@ def get_llm():
             base_url=f"{settings.proxy_url}/v1",
             api_key=settings.proxy_key,
             temperature=0,
+            # Needed to see whether the proxy answered through a fallback model.
+            include_response_headers=True,
             callbacks=[handler],
         )
 
