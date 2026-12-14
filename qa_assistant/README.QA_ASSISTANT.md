@@ -243,6 +243,10 @@ and listing existing tests without running them. The tracker is simulated:
 tickets come from `docs/data/`, not GitHub. An optional `issue_number` is
 recorded, but does not fetch a GitHub issue.
 
+`tickets.csv` includes a `spec_sections` column with references such as
+`§5.1 | §5.2`; an empty value means no section is specified. The current
+workflow still reads these references from `user_stories.md`.
+
 This is early processing, not a RAG assessment: it does not call a model,
 assess coverage, or generate or run tests. Every criterion is currently
 reported as `uncertain`. Ambiguity detection uses a short phrase list; an

@@ -1,5 +1,8 @@
 """Hold-out guardrail and checks against the real catalogue files."""
 
+import csv
+import re
+
 import pytest
 
 from backend.api.assistant_api.core.config import ASSISTANT_ROOT, Settings
@@ -63,3 +66,29 @@ def test_catalogue_is_read_completely(tmp_path):
         if clarification_question(criterion.text)
     ]
     assert sorted(flagged) == ["AC-109-1", "AC-110-1", "AC-111-1"]
+
+
+def test_ticket_csv_spec_sections_match_user_stories():
+    catalogue = ASSISTANT_ROOT / "docs" / "data"
+    with (catalogue / "tabular_data" / "tickets.csv").open(
+        encoding="utf-8", newline=""
+    ) as file:
+        rows = list(csv.DictReader(file))
+    text = (catalogue / "source_documents" / "user_stories.md").read_text(
+        encoding="utf-8"
+    )
+    sections = {
+        ticket_id: re.findall(r"§\s*(\d+(?:\.\d+)*)", heading)
+        for ticket_id, heading in re.findall(
+            r"(?m)^## (TX-\d+):([^\n]*)$", text
+        )
+    }
+
+    assert {row["ticket_id"] for row in rows} == sections.keys()
+    for row in rows:
+        references = [
+            section.strip() for section in row["spec_sections"].split("|")
+            if section.strip()
+        ]
+        assert all(re.fullmatch(r"§\d+(?:\.\d+)*", ref) for ref in references)
+        assert [ref[1:] for ref in references] == sections[row["ticket_id"]]
