@@ -1,6 +1,6 @@
 # Makefile
 
-.PHONY: up down build rebuild logs test tests requirements demo monitoring
+.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up
 
 # Commit of the inspected checkout, recorded in review reports.
 export SUT_REVISION ?= $(shell git rev-parse HEAD 2>/dev/null)
@@ -14,8 +14,9 @@ define show_urls
 		'   Assistant API:    http://localhost:8000/docs' \
 		'   Authentication:   http://localhost:8001/docs' \
 		'   LiteLLM:          http://localhost:4000' \
-		'   Meilisearch:      http://localhost:7700' \
+		'   Meilisearch:      http://localhost:7700 (only after make rag-up)' \
 		'   Prometheus:       http://localhost:9090 (optional; start with make monitoring)' \
+		'   LiteLLM and Meilisearch listen on localhost only.' \
 		'   TEI and Redis are available only inside the Docker network.'
 endef
 
@@ -23,6 +24,7 @@ help:
 	@printf '%s\n' \
 		'🚕 QA Assistant commands:' \
 		'   make up            Start services and show URLs' \
+		'   make rag-up        Start Meilisearch and the embedding server (RAG profile)' \
 		'   make down          Stop services (keep volumes)' \
 		'   make build         Build service images' \
 		'   make rebuild       Stop, build, and start services' \
@@ -35,9 +37,14 @@ up:
 	docker compose up -d auth assistant streamlit
 	$(show_urls)
 
+# Optional retrieval stack: Meilisearch, its index setup and the TEI embedding server.
+# The first start downloads the embedding model.
+rag-up:
+	docker compose --profile rag up -d meilisearch meili-init tei-embeddings
+
 down:
 	@echo "⏹️  Stopping QA Assistant services..."
-	docker compose --profile monitoring down
+	docker compose --profile monitoring --profile rag down
 
 build:
 	@echo "🏗️  Building service images..."

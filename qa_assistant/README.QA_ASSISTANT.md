@@ -125,7 +125,9 @@ the template inside `qa_assistant/` for the assistant.
    LANGSMITH_TRACING=false
    ```
 
-   Remove or comment out the unused placeholder lines from `.env.example`.
+   `PROXY_KEY` and `MEILI_KEY` have no built-in default: Compose refuses to
+   start until both are set. Use long random values
+   (`openssl rand -hex 24`).
    `CHAT_MODEL` is used for direct provider calls outside Docker. Inside
    Docker Compose, `LITELLM_MODEL` selects a model name from LiteLLM's
    `litellm/config.yaml`.
@@ -139,10 +141,13 @@ the template inside `qa_assistant/` for the assistant.
    Compose overrides these paths with `/sut`, `/catalogue`, and
    `/data/workflow.sqlite3`. Set `SUT_REVISION` optionally and `MAINTAINERS`
    to comma-separated usernames.
-   `CHAT_MODEL` is optional and defaults to the value shown above. To enable
-   LangSmith tracing, set `LANGSMITH_TRACING=true` and configure
-   `LANGSMITH_API_KEY` and, if needed, `LANGSMITH_ENDPOINT` and
-   `LANGSMITH_PROJECT`.
+   `CHAT_MODEL` is optional and defaults to the value shown above.
+   LangSmith tracing is **off** by default. To enable it, set
+   `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `.env` (and, if needed,
+   `LANGSMITH_ENDPOINT` and `LANGSMITH_PROJECT`), and uncomment the
+   `success_callback` and `failure_callback` lines in `litellm/config.yaml`.
+   Both steps are needed: the first covers the assistant itself, the second the
+   LiteLLM proxy.
 
    For an optional **development-only** account, set both `DEV_AUTH_USERNAME`
    and `DEV_AUTH_PASSWORD`. The username must contain 3–20 characters and the
@@ -151,8 +156,12 @@ the template inside `qa_assistant/` for the assistant.
    or delete an existing account.
 
    `.env` is ignored by Git. Never commit API keys, passwords, or tokens.
-   Enabling LangSmith tracing can also send application inputs and outputs to
-   LangSmith; consider their sensitivity before enabling it.
+   Enabling LangSmith tracing sends prompts and responses (ticket text,
+   specification passages and test code) to LangSmith; consider their
+   sensitivity before enabling it.
+
+   LiteLLM (`4000`) and Meilisearch (`7700`) are published on `127.0.0.1` only.
+   Do not change this to a public interface without authentication in front.
 
 3. Build and start the services:
 
@@ -285,6 +294,7 @@ reviews rather than automatically restoring it.
 | `make help`         | Show available commands.                                                            |
 | `make build`        | Build service images.                                                               |
 | `make up`           | Start services and display their local URLs.                                         |
+| `make rag-up`       | Start Meilisearch, its index setup and the TEI embedding server (`rag` profile).    |
 | `make down`         | Stop and remove the Compose containers and network; retain volumes.                 |
 | `make rebuild`      | Stop, rebuild, and start the services, then display their local URLs.               |
 | `make logs`         | Follow service logs.                                                                |
@@ -300,6 +310,29 @@ them running.
 `make up` and `make rebuild` display URLs after Compose starts the services;
 this does not verify that every model request will succeed. TEI and Redis are
 available only within the Docker network.
+
+### Optional retrieval stack (`rag` profile)
+
+`make up` starts only what the assistant needs today: auth, assistant,
+Streamlit, LiteLLM and Redis. Meilisearch, its index setup and the TEI
+embedding server are in the `rag` profile and start with `make rag-up` (the first
+start downloads the embedding model). The assistant does not wait for them; the
+embedding route of LiteLLM works only while TEI is running.
+
+The default TEI image is the pinned x86_64 CPU build. On Apple Silicon or other
+aarch64 hosts, set `TEI_IMAGE` in `.env` to the arm64 tag shown in
+`.env.example` rather than running the x86_64 image under emulation. The arm64
+tag comes from the upstream image table and has not been pulled in this
+repository's CI.
+
+### Model fallback
+
+`router_settings.fallbacks` in `litellm/config.yaml` retries `groq-gpt-oss` on
+`groq-gpt-oss-120b`. The proxy reports this in the
+`x-litellm-attempted-fallbacks` response header; the assistant counts it in the
+`qa_llm_fallbacks` metric (also shown as `fallbacks` in the monitoring summary)
+and logs `served_model`. Token counts and cost are still labelled with the
+requested model name.
 
 ### Optional monitoring
 

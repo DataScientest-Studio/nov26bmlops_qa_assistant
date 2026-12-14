@@ -1,10 +1,12 @@
 services:
   meilisearch:
+    profiles:
+      - rag
     image: getmeili/meilisearch:v1.16
     ports:
-      - "7700:7700"
+      - "127.0.0.1:7700:7700"
     environment:
-      MEILI_MASTER_KEY: "${MEILI_KEY:-qa-assistant-meili-key-1234567890}"
+      MEILI_MASTER_KEY: "${MEILI_KEY:?Set MEILI_KEY in .env (see .env.example)}"
     volumes:
       - meili_data:/meili_data
     networks:
@@ -17,13 +19,15 @@ services:
       retries: 12
 
   meili-init:
+    profiles:
+      - rag
     image: curlimages/curl:8.4.0
     depends_on:
       meilisearch:
         condition: service_healthy
     environment:
       MEILI_URL: "http://meilisearch:7700"
-      MEILI_KEY: "${MEILI_KEY:-qa-assistant-meili-key-1234567890}"
+      MEILI_KEY: "${MEILI_KEY:?Set MEILI_KEY in .env (see .env.example)}"
       EMBED_DIM: "${EMBED_DIM:-384}"
       MEILI_INDEX: "${MEILI_INDEX:-qa_rag}"
     volumes:
@@ -34,8 +38,10 @@ services:
     restart: "no"
 
   tei-embeddings:
-    image: ghcr.io/huggingface/text-embeddings-inference:cpu-latest
-    platform: linux/amd64
+    profiles:
+      - rag
+    # x86_64 default; on Apple Silicon / aarch64 set TEI_IMAGE to the cpu-arm64 tag.
+    image: "${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cpu-1.10}"
     environment:
       HF_HUB_ENABLE_HF_TRANSFER: "1"
       HUGGINGFACE_HUB_CACHE: "/data"
@@ -70,9 +76,9 @@ services:
   litellm:
     image: ghcr.io/berriai/litellm:v1.104.0
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
     environment:
-      LITELLM_MASTER_KEY: "${PROXY_KEY:-qa-assistant-proxy-key-1234567890}"
+      LITELLM_MASTER_KEY: "${PROXY_KEY:?Set PROXY_KEY in .env (see .env.example)}"
       GROQ_API_KEY: "${GROQ_API_KEY}"
       LANGSMITH_API_KEY: "${LANGSMITH_API_KEY:-}"
       LANGSMITH_PROJECT: "${LANGSMITH_PROJECT:-ragops}"
@@ -81,8 +87,6 @@ services:
       - ./litellm/config.yaml:/app/config.yaml:ro
     command: ["--config", "/app/config.yaml"]
     depends_on:
-      tei-embeddings:
-        condition: service_healthy
       redis:
         condition: service_healthy
     networks:
@@ -136,11 +140,7 @@ services:
     depends_on:
       auth:
         condition: service_healthy
-      meili-init:
-        condition: service_completed_successfully
       litellm:
-        condition: service_healthy
-      tei-embeddings:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -157,10 +157,10 @@ services:
       SUT_REVISION: "${SUT_REVISION:-}"
       MAINTAINERS: "${MAINTAINERS:-}"
       MEILI_URL: "http://meilisearch:7700"
-      MEILI_KEY: "${MEILI_KEY:-qa-assistant-meili-key-1234567890}"
+      MEILI_KEY: "${MEILI_KEY:?Set MEILI_KEY in .env (see .env.example)}"
       MEILI_INDEX: "${MEILI_INDEX:-qa_rag}"
       PROXY_URL: "http://litellm:4000"
-      PROXY_KEY: "${PROXY_KEY:-qa-assistant-proxy-key-1234567890}"
+      PROXY_KEY: "${PROXY_KEY:?Set PROXY_KEY in .env (see .env.example)}"
       REDIS_URL: "redis://redis:6379"
       EMBEDDING_MODEL_NAME: "${EMBEDDING_MODEL_NAME:-local-embeddings}"
       EMBED_DIM: "${EMBED_DIM:-384}"
