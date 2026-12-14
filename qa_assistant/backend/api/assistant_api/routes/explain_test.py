@@ -31,5 +31,5 @@ async def explain_test(
         return explanation["structured_response"]
     except Exception as e:
         log_operation_failure("explain_test", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Internal server error") from e
 

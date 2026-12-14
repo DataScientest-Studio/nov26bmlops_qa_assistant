@@ -36,5 +36,5 @@ async def chat(input: ChatInput, user: str = Depends(get_current_user)):
         return {"response": response["structured_response"]}
     except Exception as e:
         log_operation_failure("chat", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Internal server error") from e
 

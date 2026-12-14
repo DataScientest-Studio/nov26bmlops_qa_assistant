@@ -122,6 +122,7 @@ def test_agent_failure_logs_only_safe_metadata(api, monkeypatch, capsys):
     response = client.post("/analyze", json={"session_id": "alice", "code": "x = 1"})
 
     assert response.status_code == 500
+    assert response.json() == {"detail": "Internal server error"}
     record = json.loads(capsys.readouterr().err)
     assert record["operation"] == "analyze"
     assert record["error_type"] == "RuntimeError"
