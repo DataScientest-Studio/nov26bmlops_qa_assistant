@@ -15,11 +15,13 @@ from backend.api.assistant_api.domain.models import (
     CriterionResult,
     InspectedScope,
     Report,
+    RetrievedPassage,
     Review,
     ReviewStatus,
     SpecCitation,
     Ticket,
 )
+from backend.api.assistant_api.rag.models import ChunkKind, Passage, Retriever
 from backend.api.assistant_api.store.documents import (
     DocumentError,
     DocumentStore,
@@ -33,6 +35,11 @@ from backend.api.assistant_api.workflow.spec import split_sections
 logger = logging.getLogger("qa_assistant.workflow")
 
 SPEC_SOURCE = "docs/FUNCTIONAL_SPEC.md"
+EXCERPT_CHARS = 800
+RETRIEVAL_NOTE = (
+    "Retrieved passages are found by text search on the criterion wording. They are "
+    "candidates to inspect, not evidence that a criterion is covered."
+)
 
 
 class Blocked(Exception):
@@ -52,7 +59,9 @@ class ReviewService:
         clock: Callable[[], str] = utc_now,
         new_id: Callable[[], str] = lambda: uuid.uuid4().hex,
         on_finished: Callable[[ReviewStatus], None] = lambda status: None,
+        retriever: Retriever | None = None,
     ):
+        self._retriever = retriever
         self._tickets = tickets
         self._reviews = reviews
         self._documents = documents
@@ -139,6 +148,7 @@ class ReviewService:
         criteria = [
             self._criterion_result(item.id, item.text) for item in ticket.criteria
         ]
+        criteria = self._retrieve(criteria, notes)
         questions = sum(1 for item in criteria if item.question)
         count = sum(len(file.tests) for file in test_files)
         if questions:
@@ -166,6 +176,55 @@ class ReviewService:
             notes=notes,
         )
         return status, summary, report
+
+    def _retrieve(
+        self, criteria: list[CriterionResult], notes: list[str]
+    ) -> list[CriterionResult]:
+        """Attach candidate passages. A retrieval failure never blocks the review."""
+        if self._retriever is None:
+            return criteria
+        enriched = []
+        try:
+            for item in criteria:
+                enriched.append(
+                    item.model_copy(
+                        update={
+                            "retrieved_spec": self._search(item.text, ChunkKind.SPEC),
+                            "candidate_tests": self._search(item.text, ChunkKind.TEST),
+                        }
+                    )
+                )
+        except Exception as exc:
+            logger.warning("retrieval_failed error_type=%s", type(exc).__name__)
+            notes.append("Retrieval is unavailable; no passages were attached.")
+            return criteria
+        notes.append(RETRIEVAL_NOTE)
+        return enriched
+
+    def _search(self, query: str, kind: ChunkKind) -> list[RetrievedPassage]:
+        assert self._retriever is not None
+        return [
+            self._passage(passage)
+            for passage in self._retriever.search(query, k=3, kind=kind)
+        ]
+
+    @staticmethod
+    def _passage(passage: Passage) -> RetrievedPassage:
+        chunk = passage.chunk
+        return RetrievedPassage(
+            kind=chunk.kind.value,
+            source=chunk.source,
+            version=chunk.version,
+            content_hash=chunk.content_hash,
+            sha=chunk.sha,
+            section=chunk.section,
+            symbol=chunk.symbol,
+            line=chunk.line,
+            end_line=chunk.end_line,
+            heading=chunk.heading,
+            excerpt=chunk.text[:EXCERPT_CHARS],
+            score=passage.score,
+        )
 
     def _cite_specification(
         self, ticket: Ticket

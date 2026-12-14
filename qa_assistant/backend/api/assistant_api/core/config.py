@@ -29,6 +29,7 @@ class Settings(BaseModel):
     database_path: Path = ASSISTANT_ROOT / ".data" / "workflow.sqlite3"
     sut_revision: str | None = None
     maintainers: frozenset[str] = frozenset()
+    rag_enabled: bool = False
 
     @field_validator("chat_model", "litellm_model", "meili_index", "embedding_model_name")
     @classmethod
@@ -59,6 +60,8 @@ class Settings(BaseModel):
                 raise ValueError(f"{name}_URL and {name}_KEY must both be set")
             if key is not None and not key.get_secret_value().strip():
                 raise ValueError(f"{name}_KEY must not be empty")
+        if self.rag_enabled and self.meili_url is None:
+            raise ValueError("RAG_ENABLED requires MEILI_URL and MEILI_KEY")
         return self
 
     @classmethod
@@ -80,6 +83,8 @@ class Settings(BaseModel):
                 "catalogue_path": os.getenv("CATALOGUE_PATH") or ASSISTANT_ROOT / "docs" / "data",
                 "database_path": os.getenv("WORKFLOW_DATABASE_PATH") or ASSISTANT_ROOT / ".data" / "workflow.sqlite3",
                 "sut_revision": os.getenv("SUT_REVISION") or None,
+                "rag_enabled": os.getenv("RAG_ENABLED", "").strip().lower()
+                in {"1", "true", "yes", "on"},
                 "maintainers": frozenset(
                     name.strip()
                     for name in os.getenv("MAINTAINERS", "").split(",")

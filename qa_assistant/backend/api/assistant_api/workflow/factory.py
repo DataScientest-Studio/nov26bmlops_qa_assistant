@@ -7,6 +7,9 @@ from backend.adapters.catalog.tickets import CatalogueTicketSource
 from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.core.sources import SourceReader
 from backend.api.assistant_api.domain.models import ReviewStatus
+from backend.api.assistant_api.rag.index import MeilisearchIndex
+from backend.api.assistant_api.rag.models import Retriever
+from backend.api.assistant_api.rag.retriever import IndexRetriever
 from backend.api.assistant_api.store.database import Database
 from backend.api.assistant_api.store.documents import DocumentStore
 from backend.api.assistant_api.store.reviews import ReviewStore
@@ -22,12 +25,12 @@ class Services:
     documents: DocumentStore
 
 
-def build_services(
-    settings: Settings,
-    on_finished: Callable[[ReviewStatus], None] = lambda status: None,
-) -> Services:
-    # The only files the workflow may read. Held-out data is not part of the list.
-    reader = SourceReader(
+def build_reader(settings: Settings) -> SourceReader:
+    """The only files the workflow and the ingestion may read.
+
+    Held-out data is not part of the list.
+    """
+    return SourceReader(
         [
             settings.sut_path / SPEC_SOURCE,
             settings.sut_path / "tests",
@@ -35,6 +38,23 @@ def build_services(
             settings.catalogue_path / "source_documents",
         ]
     )
+
+
+def build_retriever(settings: Settings) -> Retriever | None:
+    """Lexical retrieval over the Meilisearch index, when enabled."""
+    if not settings.rag_enabled:
+        return None
+    from backend.api.assistant_api.core.clients import create_meili_client
+
+    return IndexRetriever(MeilisearchIndex(create_meili_client(), settings.meili_index))
+
+
+def build_services(
+    settings: Settings,
+    on_finished: Callable[[ReviewStatus], None] = lambda status: None,
+    retriever: Retriever | None = None,
+) -> Services:
+    reader = build_reader(settings)
     database = Database(settings.database_path)
     tickets = CatalogueTicketSource(settings.catalogue_path, reader)
     review_store = ReviewStore(database)
@@ -47,5 +67,6 @@ def build_services(
         sut_path=settings.sut_path,
         sut_revision=settings.sut_revision,
         on_finished=on_finished,
+        retriever=retriever if retriever is not None else build_retriever(settings),
     )
     return Services(settings, tickets, reviews, review_store, documents)

@@ -1,6 +1,6 @@
 # Makefile
 
-.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up
+.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up ingest
 
 # Commit of the inspected checkout, recorded in review reports.
 export SUT_REVISION ?= $(shell git rev-parse HEAD 2>/dev/null)
@@ -41,6 +41,11 @@ up:
 # The first start downloads the embedding model.
 rag-up:
 	docker compose --profile rag up -d meilisearch meili-init tei-embeddings
+
+# Index the specification, the user stories and the existing tests (idempotent).
+# Runs on the host against the published Meilisearch port; needs make rag-up first.
+ingest:
+	MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} uv run python -m backend.api.assistant_api.rag.ingest
 
 down:
 	@echo "⏹️  Stopping QA Assistant services..."

@@ -156,6 +156,7 @@ services:
       CATALOGUE_PATH: "/catalogue"
       SUT_REVISION: "${SUT_REVISION:-}"
       MAINTAINERS: "${MAINTAINERS:-}"
+      RAG_ENABLED: "${RAG_ENABLED:-false}"
       MEILI_URL: "http://meilisearch:7700"
       MEILI_KEY: "${MEILI_KEY:?Set MEILI_KEY in .env (see .env.example)}"
       MEILI_INDEX: "${MEILI_INDEX:-qa_rag}"

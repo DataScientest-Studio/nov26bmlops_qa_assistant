@@ -84,6 +84,23 @@ class CoverageStatus(StrEnum):
     UNCERTAIN = "uncertain"
 
 
+class RetrievedPassage(BaseModel):
+    """A passage found by text search. A candidate to inspect, not evidence."""
+
+    kind: str
+    source: str
+    version: str
+    content_hash: str
+    sha: str | None = None
+    section: str | None = None
+    symbol: str | None = None
+    line: int | None = None
+    end_line: int | None = None
+    heading: str = ""
+    excerpt: str
+    score: float | None = None
+
+
 class CriterionResult(BaseModel):
     criterion_id: str
     text: str
@@ -91,6 +108,8 @@ class CriterionResult(BaseModel):
     rationale: str
     next_action: str
     question: str | None = None
+    retrieved_spec: list[RetrievedPassage] = Field(default_factory=list)
+    candidate_tests: list[RetrievedPassage] = Field(default_factory=list)
 
 
 class SpecCitation(BaseModel):
