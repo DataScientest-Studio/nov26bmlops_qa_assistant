@@ -142,12 +142,6 @@ the template inside `qa_assistant/` for the assistant.
    `/data/workflow.sqlite3`. Set `SUT_REVISION` optionally and `MAINTAINERS`
    to comma-separated usernames.
    `CHAT_MODEL` is optional and defaults to the value shown above.
-   LangSmith tracing is **off** by default. To enable it, set
-   `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `.env` (and, if needed,
-   `LANGSMITH_ENDPOINT` and `LANGSMITH_PROJECT`), and uncomment the
-   `success_callback` and `failure_callback` lines in `litellm/config.yaml`.
-   Both steps are needed: the first covers the assistant itself, the second the
-   LiteLLM proxy.
 
    For an optional **development-only** account, set both `DEV_AUTH_USERNAME`
    and `DEV_AUTH_PASSWORD`. The username must contain 3–20 characters and the
@@ -254,11 +248,11 @@ assess coverage, or generate or run tests. Every criterion is currently
 reported as `uncertain`. Ambiguity detection uses a short phrase list; an
 unflagged criterion is not necessarily clear.
 
-| Resulting status | Meaning |
-| --- | --- |
-| `awaiting_assessment` | Inputs are prepared; test assertions have not been assessed. |
-| `awaiting_clarification` | At least one criterion needs clarification. |
-| `blocked` | The ticket is unknown, a required source is unavailable, or processing failed. |
+| Resulting status         | Meaning                                                                        |
+| ------------------------ | ------------------------------------------------------------------------------ |
+| `awaiting_assessment`    | Inputs are prepared; test assertions have not been assessed.                   |
+| `awaiting_clarification` | At least one criterion needs clarification.                                    |
+| `blocked`                | The ticket is unknown, a required source is unavailable, or processing failed. |
 
 For repeated review requests, an `Idempotency-Key` returns the same review for
 the same user and request. The workflow reads the specification, `../tests`,
@@ -293,7 +287,7 @@ reviews rather than automatically restoring it.
 | ------------------- | ----------------------------------------------------------------------------------- |
 | `make help`         | Show available commands.                                                            |
 | `make build`        | Build service images.                                                               |
-| `make up`           | Start services and display their local URLs.                                         |
+| `make up`           | Start services and display their local URLs.                                        |
 | `make rag-up`       | Start Meilisearch, its index setup and the TEI embedding server (`rag` profile).    |
 | `make down`         | Stop and remove the Compose containers and network; retain volumes.                 |
 | `make rebuild`      | Stop, rebuild, and start the services, then display their local URLs.               |
@@ -350,27 +344,27 @@ scraped history in its volume.
 
 ## Services and endpoints
 
-| Service   | Port | Method and path       | Purpose                                                       |
-| --------- | ---- | --------------------- | ------------------------------------------------------------- |
-| Streamlit | 8501 | `GET /`               | Web interface.                                                |
-| Auth      | 8001 | `POST /signup`        | Register with `username`, `password`, and `password_confirm`. |
-| Auth      | 8001 | `POST /login`         | Authenticate and obtain a bearer token.                       |
-| Auth      | 8001 | `GET /verify`         | Verify a bearer token.                                        |
-| Assistant | 8000 | `POST /analyze`       | Analyze `code`.                                               |
-| Assistant | 8000 | `POST /generate_test` | Generate a test for `function`.                               |
-| Assistant | 8000 | `POST /explain_test`  | Explain a pytest `test`.                                      |
-| Assistant | 8000 | `POST /full_pipeline` | Analyze `code` and, if optimal, generate and explain tests.   |
-| Assistant | 8000 | `POST /chat`          | Chat using `message` and a user-specific thread.              |
-| Assistant | 8000 | `POST /history`       | Retrieve a user's history by type.                            |
-| Assistant | 8000 | `GET /tickets`        | List catalogue tickets.                                       |
-| Assistant | 8000 | `GET, POST /reviews`  | List or request reviews.                                      |
-| Assistant | 8000 | `GET /reviews/{review_id}` | Retrieve a review.                                       |
-| Assistant | 8000 | `GET, POST /documents` | List or add documents.                                       |
-| Assistant | 8000 | `PUT, DELETE /documents/{document_id}` | Edit or delete a document.                   |
-| Assistant | 8000 | `GET /documents/{document_id}/revisions` | List document revisions.                   |
-| Assistant | 8000 | `GET /audit`          | List document audit events.                                   |
-| Assistant | 8000 | `GET /monitoring/summary` | Get monitoring totals.                                   |
-| Assistant | 8000 | `GET /metrics`        | Prometheus metrics; no authentication.                        |
+| Service   | Port | Method and path                          | Purpose                                                       |
+| --------- | ---- | ---------------------------------------- | ------------------------------------------------------------- |
+| Streamlit | 8501 | `GET /`                                  | Web interface.                                                |
+| Auth      | 8001 | `POST /signup`                           | Register with `username`, `password`, and `password_confirm`. |
+| Auth      | 8001 | `POST /login`                            | Authenticate and obtain a bearer token.                       |
+| Auth      | 8001 | `GET /verify`                            | Verify a bearer token.                                        |
+| Assistant | 8000 | `POST /analyze`                          | Analyze `code`.                                               |
+| Assistant | 8000 | `POST /generate_test`                    | Generate a test for `function`.                               |
+| Assistant | 8000 | `POST /explain_test`                     | Explain a pytest `test`.                                      |
+| Assistant | 8000 | `POST /full_pipeline`                    | Analyze `code` and, if optimal, generate and explain tests.   |
+| Assistant | 8000 | `POST /chat`                             | Chat using `message` and a user-specific thread.              |
+| Assistant | 8000 | `POST /history`                          | Retrieve a user's history by type.                            |
+| Assistant | 8000 | `GET /tickets`                           | List catalogue tickets.                                       |
+| Assistant | 8000 | `GET, POST /reviews`                     | List or request reviews.                                      |
+| Assistant | 8000 | `GET /reviews/{review_id}`               | Retrieve a review.                                            |
+| Assistant | 8000 | `GET, POST /documents`                   | List or add documents.                                        |
+| Assistant | 8000 | `PUT, DELETE /documents/{document_id}`   | Edit or delete a document.                                    |
+| Assistant | 8000 | `GET /documents/{document_id}/revisions` | List document revisions.                                      |
+| Assistant | 8000 | `GET /audit`                             | List document audit events.                                   |
+| Assistant | 8000 | `GET /monitoring/summary`                | Get monitoring totals.                                        |
+| Assistant | 8000 | `GET /metrics`                           | Prometheus metrics; no authentication.                        |
 
 Except `/metrics`, assistant endpoints require `Authorization: Bearer <access_token>`.
 Document changes additionally require a username in `MAINTAINERS`.
