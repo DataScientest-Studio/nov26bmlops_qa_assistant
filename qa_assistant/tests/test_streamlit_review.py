@@ -1,3 +1,4 @@
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -96,6 +97,49 @@ def test_review_page_shows_the_question_of_an_ambiguous_ticket(api):
     assert not app.exception
     assert api.post.call_args.kwargs["json"] == {"ticket_id": "TX-109"}
     assert app.warning[0].value == "What response time is required?"
+
+
+def test_review_page_shows_model_evidence(api):
+    review = deepcopy(REVIEW)
+    review["report"]["mode"] = "llm"
+    review["report"]["ticket_assessment"] = {
+        "summary": "Clarification needed.",
+        "findings": [{
+            "category": "contradiction", "criterion_id": "AC-109-1",
+            "explanation": "The limit differs.", "question": "Which limit applies?",
+            "spec_evidence": [{
+                "source": "docs/FUNCTIONAL_SPEC.md", "section": "5.1",
+                "version": "1", "line": 12, "content_hash": "abc",
+                "excerpt": "The limit is 5.",
+            }],
+        }],
+    }
+    api.post.side_effect = lambda url, json, headers, timeout: (
+        Response({"session_id": "alice", "access_token": "token"})
+        if url.endswith("/login") else Response(review, 201)
+    )
+    app = open_page("Ticket review")
+    next(item for item in app.button if item.label == "Request review").click().run()
+    assert not app.exception
+    assert any("5.1" in item.label for item in app.expander)
+    assert any(item.value == "The limit is 5." for item in app.code)
+    assert any(item.value == "Which limit applies?" for item in app.warning)
+
+
+def test_blocked_review_does_not_claim_ticket_was_not_found(api):
+    review = deepcopy(REVIEW)
+    review["status"] = "blocked"
+    review["report"] = {"summary": "Model assessment failed; see the service log."}
+    api.post.side_effect = lambda url, json, headers, timeout: (
+        Response({"session_id": "alice", "access_token": "token"})
+        if url.endswith("/login") else Response(review, 201)
+    )
+    app = open_page("Ticket review")
+    next(item for item in app.button if item.label == "Request review").click().run()
+    assert not app.exception
+    assert any(item.value == "TX-109" for item in app.subheader)
+    assert not any("no ticket found" in item.value for item in app.subheader)
+    assert app.error[0].value == "Model assessment failed; see the service log."
 
 
 def test_monitoring_page_does_not_invent_a_cost(api):
