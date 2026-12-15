@@ -272,6 +272,18 @@ context is missing. Model errors block the review. Re-run `make ingest` after
 source changes. Rule-based ambiguity detection uses a short phrase list; an
 unflagged criterion is not necessarily clear.
 
+For an exploratory local-model comparison of the actual live retrieval context
+and the complete specification, start Meilisearch and ingest the current data,
+start an OpenAI-compatible local server with `qwen3-14b-mlx`, and run
+`make eval-review`. The command calls the local server directly, disables
+LangSmith tracing, and defaults to TX-101. The JSON includes findings, citation
+validation errors, character counts, timing and token usage when provided by
+the server. The full spec is sent as one passage. Findings require human
+assessment; the command does not compute review quality scores. It exits
+nonzero if either assessment has invalid citations. To select a different
+ticket or local model, use for example
+`make eval-review EVAL_REVIEW_ARGS="--ticket TX-109 --model qwen3-14b-mlx"`.
+
 To use a local model, run an OpenAI-compatible LLM server and configure the
 commented `local-review` entry in `litellm/config.yaml` for its model and URL.
 On Docker Desktop `host.docker.internal` addresses the host; other platforms

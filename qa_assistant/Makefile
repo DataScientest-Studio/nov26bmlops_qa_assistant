@@ -1,6 +1,6 @@
 # Makefile
 
-.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up ingest eval eval-live
+.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up ingest eval eval-live eval-review
 
 # Commit of the inspected checkout, recorded in review reports.
 export SUT_REVISION ?= $(shell git rev-parse HEAD 2>/dev/null)
@@ -54,6 +54,10 @@ eval:
 
 eval-live:
 	MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.retrieval --live
+
+# Compare live review context with the full specification using a local model.
+eval-review:
+	LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.review $(EVAL_REVIEW_ARGS)
 
 down:
 	@echo "⏹️  Stopping QA Assistant services..."

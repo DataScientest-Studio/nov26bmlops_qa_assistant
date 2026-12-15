@@ -56,6 +56,13 @@ so this pilot does not establish which approach is more accurate. A comparison
 needs a curated dev set, human-labelled expected findings, valid citations and
 consistent passage formatting; the held-out reference set remains reserved.
 
+The repeatable `make eval-review` command reran TX-101 with the same local
+model and live retrieval. Retrieved context used 1,534 characters, 918 input
+tokens and 544 output tokens (35.26 s); full spec used 7,655 characters,
+2,673 input tokens and 549 output tokens (32.49 s). Both responses again failed
+citation validation. These are single-run observations, not quality scores or
+a reliable latency comparison.
+
 ## Pending
 
 | Item | Status |
