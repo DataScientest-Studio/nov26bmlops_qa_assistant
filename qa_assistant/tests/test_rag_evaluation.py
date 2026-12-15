@@ -5,10 +5,12 @@ from backend.api.assistant_api.evaluation.retrieval import (
     recall_at,
     reciprocal_rank,
 )
+from backend.api.assistant_api.evaluation import retrieval
+from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.rag.chunking import chunk_specification
 from backend.api.assistant_api.rag.index import MemoryIndex
 from backend.api.assistant_api.rag.retriever import IndexRetriever
-from workflow_fixtures import SPEC
+from workflow_fixtures import SPEC, make_settings
 
 
 def test_a_parent_section_is_covered_by_its_subsections():
@@ -36,3 +38,12 @@ def test_abstention_cases_are_reported_apart_from_the_scores():
     assert report.cases == 1
     assert report.recall[1] == 1 and report.mrr == 1
     assert [item["case"] for item in report.abstention] == ["X/A"]
+
+
+def test_evaluation_fails_if_there_are_no_scored_cases(tmp_path, monkeypatch, capsys):
+    settings = make_settings(tmp_path)
+    monkeypatch.setattr(Settings, "from_env", lambda: settings)
+    monkeypatch.setattr(retrieval, "build_cases", lambda tickets: [Case("X/A", "zebra", ())])
+
+    assert retrieval.main([]) == 1
+    assert "No criteria with expected sections" in capsys.readouterr().err

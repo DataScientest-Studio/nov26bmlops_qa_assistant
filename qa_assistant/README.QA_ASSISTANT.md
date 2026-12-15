@@ -411,7 +411,15 @@ search service is unreachable, the review continues and a note says so.
 
 The index tests also run against a real Meilisearch when
 `MEILI_TEST_URL` and `MEILI_TEST_KEY` point to a disposable instance; otherwise
-those cases are skipped. Retrieval quality has not been measured yet.
+those cases are skipped. Retrieval measurements and their limitations are in
+[`docs/evaluation_sheet.md`](docs/evaluation_sheet.md).
+
+The RAG retrieval evaluation workflow runs on pull requests, every Monday at
+03:17 UTC, and through GitHub Actions' manual trigger. It ingests into a fresh
+Meilisearch service and runs `make eval-live`; results appear in the job summary
+and as an artifact retained for 30 days. Scheduled and manual runs require the
+workflow to be present on the default branch. The job reports measurements but
+does not enforce a recall or MRR threshold or evaluate LLM review quality.
 
 ### Model fallback
 

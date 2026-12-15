@@ -191,6 +191,9 @@ def main(argv: list[str] | None = None) -> int:
     report = evaluate(
         IndexRetriever(index), build_cases(tickets), spec_chars=len(spec), mode=mode, ks=ks
     )
+    if not report.cases:
+        print("No criteria with expected sections to evaluate.", file=sys.stderr)
+        return 1
     print(json.dumps(report.to_dict(), indent=2) if args.json else render(report))
     return 0
 

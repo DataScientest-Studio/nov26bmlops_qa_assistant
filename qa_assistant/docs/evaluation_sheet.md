@@ -69,7 +69,7 @@ a reliable latency comparison.
 |---|---|
 | LLM-backed review quality (with retrieval vs whole spec) | pending |
 | Prometheus RAG metrics | implemented: per-search counts, outcomes, latency and returned passages, before workflow filtering |
-| Recurring evaluation | pending |
+| Recurring evaluation | workflow configured for pull requests, weekly and manual live retrieval runs; no quality threshold |
 | Citation feedback | pending |
 | Hybrid (TEI embeddings) | pending |
 | Final evaluation on `reference_cases.csv` | pending |
