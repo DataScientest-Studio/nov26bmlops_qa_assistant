@@ -235,6 +235,11 @@ class ReviewService:
         try:
             for item in criteria:
                 retrieved_spec = self._search(item.text, ChunkKind.SPEC, k=5)
+                # This filter excludes unnamed sections, including potentially relevant
+                # ones (e.g. section 2 for TX-101). Search is currently lexical;
+                # TEI embeddings are not used by retrieval. Semantic or hybrid search
+                # could improve ranking but cannot guarantee relevance or overcome this
+                # filter; compare approaches on the same evaluation set.
                 retrieved_spec = [
                     passage
                     for passage in retrieved_spec
