@@ -318,7 +318,8 @@ pipeline pages are hidden by default. To show them, set
 `DISPLAY_LEGACY_POC_FEATURES=true` in `.env` and recreate the Streamlit
 container (`docker compose up -d --force-recreate streamlit`). Valid values
 are `true` and `false`; for a local Streamlit process, export the variable
-in its environment.
+in its environment. Their endpoints remain available and are grouped under
+**Legacy POC Features** in the assistant API documentation regardless of this flag.
 
 In **Ticket review**, expand a model finding's evidence to mark it helpful or
 not helpful. Standalone ticket-named specification sections are not shown as

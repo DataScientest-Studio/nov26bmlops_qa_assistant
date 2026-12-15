@@ -44,6 +44,20 @@ def test_individual_routers_invoke_agents(api, monkeypatch, route_index, agent_n
     assert agent.invoke.call_count == 1
 
 
+def test_openapi_groups_only_legacy_poc_endpoints(api):
+    client, _ = api
+    paths = client.get("/openapi.json").json()["paths"]
+    grouped = {
+        path
+        for path, operations in paths.items()
+        for operation in operations.values()
+        if "Legacy POC Features" in operation.get("tags", [])
+    }
+    assert grouped == {"/analyze", "/generate_test", "/explain_test", "/full_pipeline"}
+    assert paths["/chat"]["post"]["tags"] == ["chat"]
+    assert paths["/history"]["post"]["tags"] == ["history"]
+
+
 def test_pipeline_records_history_shared_with_history_router(api, monkeypatch):
     from backend.api.assistant_api.core.schemas import CodeAnalysisResult, GeneratedTestResult, TestExplanationResult
 

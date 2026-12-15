@@ -34,10 +34,10 @@ app = FastAPI(
 
 instrument(app, metrics)
 
-app.include_router(analyze.router, tags=["analyze"])
-app.include_router(generate_test.router, tags=["generate-test"])
-app.include_router(explain_test.router, tags=["explain-test"])
-app.include_router(full_pipeline.router, tags=["full-pipeline"])
+app.include_router(analyze.router, tags=["Legacy POC Features"])
+app.include_router(generate_test.router, tags=["Legacy POC Features"])
+app.include_router(explain_test.router, tags=["Legacy POC Features"])
+app.include_router(full_pipeline.router, tags=["Legacy POC Features"])
 app.include_router(chat.router, tags=["chat"])
 app.include_router(history.router, tags=["history"])
 app.include_router(tickets.router, tags=["tickets"])
