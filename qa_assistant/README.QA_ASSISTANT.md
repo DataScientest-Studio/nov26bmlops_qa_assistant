@@ -433,6 +433,12 @@ contains aggregate counts. HTTP request metrics and completed review outcomes
 are recorded, as are LLM calls and available token usage. Set both
 `LLM_INPUT_COST_PER_MTOK` and `LLM_OUTPUT_COST_PER_MTOK` to estimate model
 costs. The authentication service is not currently monitored.
+RAG retrieval metrics track individual searches by kind and outcome
+(`success`, `empty`, `error`), search latency and the number of returned
+passages. The Monitoring page shows process totals and a per-kind breakdown.
+Counts are before the review workflow filters or truncates passages; they do
+not measure retrieval relevance or LLM context size. Ingestion and standalone
+evaluation commands run separately and are not included in the API's totals.
 API counters reset when the assistant process restarts; Prometheus retains
 scraped history in its volume.
 

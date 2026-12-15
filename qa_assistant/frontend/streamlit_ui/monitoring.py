@@ -30,6 +30,24 @@ def monitoring_page():
             f"Average model latency: {llm['average_ms']} ms; errors: {llm['errors']}."
         )
 
+    st.subheader("RAG retrieval")
+    rag = summary.get("rag")
+    if rag is None:
+        st.info("RAG metrics are unavailable from the assistant API.")
+    else:
+        columns = st.columns(4)
+        columns[0].metric("Searches", rag["searches"])
+        columns[1].metric("Empty searches", rag["empty"])
+        columns[2].metric("Search errors", rag["errors"])
+        average = rag["average_ms"]
+        columns[3].metric("Average search latency", "unknown" if average is None else f"{average} ms")
+        st.caption(
+            f"{rag['returned_passages']} passages returned before workflow filtering. "
+            "Counts include individual spec and test searches."
+        )
+        if rag["by_kind"]:
+            st.table(rag["by_kind"])
+
     st.subheader("Requests by route")
     if requests_["routes"]:
         st.table(requests_["routes"])

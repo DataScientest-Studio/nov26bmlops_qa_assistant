@@ -7,6 +7,8 @@ from backend.adapters.catalog.tickets import CatalogueTicketSource
 from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.core.sources import SourceReader
 from backend.api.assistant_api.domain.models import ReviewStatus
+from backend.api.assistant_api.observability.metrics import metrics
+from backend.api.assistant_api.observability.rag import InstrumentedRetriever
 from backend.api.assistant_api.rag.index import MeilisearchIndex
 from backend.api.assistant_api.rag.models import Retriever
 from backend.api.assistant_api.rag.retriever import IndexRetriever
@@ -47,7 +49,8 @@ def build_retriever(settings: Settings) -> Retriever | None:
         return None
     from backend.api.assistant_api.core.clients import create_meili_client
 
-    return IndexRetriever(MeilisearchIndex(create_meili_client(), settings.meili_index))
+    retriever = IndexRetriever(MeilisearchIndex(create_meili_client(), settings.meili_index))
+    return InstrumentedRetriever(retriever, metrics)
 
 
 def build_services(

@@ -1,0 +1,37 @@
+"""Measure retrieval without recording queries or result contents."""
+
+import time
+from collections.abc import Iterable, Mapping
+
+from backend.api.assistant_api.observability.metrics import Metrics
+from backend.api.assistant_api.rag.models import ChunkKind, Passage, Retriever, as_kinds
+
+
+class InstrumentedRetriever:
+    def __init__(self, retriever: Retriever, metrics: Metrics) -> None:
+        self._retriever = retriever
+        self._metrics = metrics
+
+    def search(
+        self,
+        query: str,
+        *,
+        k: int = 5,
+        kind: ChunkKind | Iterable[ChunkKind] | None = None,
+        filters: Mapping[str, str] | None = None,
+    ) -> list[Passage]:
+        kinds = as_kinds(kind)
+        label = kinds[0].value if len(kinds) == 1 else "mixed" if kinds else "all"
+        forwarded_kind = kind if kind is None or isinstance(kind, ChunkKind) else kinds
+        start = time.perf_counter()
+        try:
+            passages = self._retriever.search(query, k=k, kind=forwarded_kind, filters=filters)
+        except Exception:
+            self._metrics.rag_searches.labels(label, "error").inc()
+            raise
+        else:
+            self._metrics.rag_searches.labels(label, "success" if passages else "empty").inc()
+            self._metrics.rag_results.labels(label).observe(len(passages))
+            return passages
+        finally:
+            self._metrics.rag_duration.labels(label).observe(time.perf_counter() - start)
