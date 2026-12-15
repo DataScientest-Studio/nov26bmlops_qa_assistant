@@ -23,15 +23,38 @@ Numbers not measured yet are `pending`.
 | Lexical retrieval | live | 0.839 | 0.935 | 0.984 | 0.938 | 2440 |
 | Whole spec in prompt (baseline) | n/a | 1.000 | 1.000 | 1.000 | n/a | 7655 |
 
-Retrieval sends about a third of the spec (k=3) at the cost of a few missed sections.
+The k=3 character count is per criterion over raw retrieval results, not the
+actual LLM payload: the workflow filters, truncates and deduplicates passages
+across criteria. The whole-spec row is a theoretical retrieval baseline, not
+an LLM quality measurement.
 
 Missing at k=5: AC-101-5 (live and simulated), AC-101-4 (simulated only).
 
 ## Abstention
 
-Retrieval alone does not refuse: TX-109..TX-111 still return passages (top scores
-0.9 to 4.0 live). TX-999 returns none. A score threshold or the LLM stage must decide
-`uncertain`. Status: pending.
+Raw retrieval does not refuse: TX-109..TX-111 still return passages (top scores
+0.9 to 4.0 live). TX-999 returns none. The review workflow currently filters
+out all spec passages when a ticket names no sections. Abstention quality has
+not been measured.
+
+## Exploratory LLM review: TX-101
+
+On 2026-12-15, Qwen3-14B-MLX was called through the local model server with
+tracing disabled, using the same ticket and review agent. This was an
+exploratory run, not a scored benchmark or an end-to-end LiteLLM/API test.
+
+| Context | Observation |
+|---|---|
+| Live retrieval and workflow filter | Sections 5.1 and 5.2 reached the model; 5.1 was truncated. The model returned indices outside the two-passage list, so validation blocked the review. |
+| Full specification | All 7,655 characters were supplied as one passage. The model again returned invalid indices, so validation failed. |
+
+The retrieved-context response identified missing section 2, which the filter
+excluded, but also reported a contradiction about an empty body that section
+5.1 explicitly says is valid. The full-spec response likewise contained
+questionable findings. The two context formats also differed in passage count,
+so this pilot does not establish which approach is more accurate. A comparison
+needs a curated dev set, human-labelled expected findings, valid citations and
+consistent passage formatting; the held-out reference set remains reserved.
 
 ## Pending
 
