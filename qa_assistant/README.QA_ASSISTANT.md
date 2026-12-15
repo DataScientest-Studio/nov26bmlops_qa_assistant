@@ -122,7 +122,7 @@ the template inside `qa_assistant/` for the assistant.
    MEILI_KEY=<your_local_meilisearch_master_key>
    EMBED_DIM=384
    CHAT_MODEL=groq:openai/gpt-oss-120b
-   LANGSMITH_TRACING=false
+   LANGSMITH_TRACING=true
    ```
 
    `PROXY_KEY` and `MEILI_KEY` have no built-in default: Compose refuses to
@@ -150,9 +150,18 @@ the template inside `qa_assistant/` for the assistant.
    or delete an existing account.
 
    `.env` is ignored by Git. Never commit API keys, passwords, or tokens.
-   Enabling LangSmith tracing sends prompts and responses (ticket text,
-   specification passages and test code) to LangSmith; consider their
-   sensitivity before enabling it.
+   LiteLLM's LangSmith success and failure callbacks are enabled in
+   `litellm/config.yaml`. With LangSmith credentials configured, they can send
+   prompts and responses (ticket text, specification passages and test code)
+   to LangSmith; consider their sensitivity. To disable the LiteLLM callbacks,
+   remove both callback entries from that file and restart LiteLLM.
+   `LANGSMITH_TRACING` controls LangChain tracing separately; setting it to
+   `false` does not disable LiteLLM's callbacks.
+
+   LiteLLM's `detect_prompt_injection` callback applies a local, heuristic
+   check to supported requests. It can miss attacks or reject legitimate text,
+   so it is not a complete security boundary. Its rejection logs may contain
+   the checked input. Changes to `litellm/config.yaml` require a LiteLLM restart.
 
    LiteLLM (`4000`) and Meilisearch (`7700`) are published on `127.0.0.1` only.
    Do not change this to a public interface without authentication in front.

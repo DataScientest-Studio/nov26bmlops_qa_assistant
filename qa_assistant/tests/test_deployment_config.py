@@ -36,11 +36,16 @@ def test_tei_image_is_pinned_and_not_tied_to_one_platform():
     assert "latest" not in service["image"]
 
 
-def test_tracing_is_off_unless_enabled_in_the_config():
+def test_litellm_langsmith_callbacks_are_configured():
     settings = litellm["litellm_settings"]
-    assert "success_callback" not in settings
-    assert "failure_callback" not in settings
-    assert "LANGSMITH_TRACING=false" in (ROOT / ".env.example").read_text().splitlines()
+    assert "langsmith" in settings["success_callback"]
+    assert "langsmith" in settings["failure_callback"]
+
+
+def test_litellm_prompt_injection_heuristics_are_enabled():
+    settings = litellm["litellm_settings"]
+    assert "detect_prompt_injection" in settings["callbacks"]
+    assert settings["prompt_injection_params"]["heuristics_check"] is True
 
 
 def test_litellm_config_has_no_ignored_top_level_keys():

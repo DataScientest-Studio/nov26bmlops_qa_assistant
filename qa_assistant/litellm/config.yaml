@@ -37,11 +37,10 @@ litellm_settings:
       - aembedding
   success_callback: ["langsmith"]
   failure_callback: ["langsmith"]
-
-prompt_injection_params:
-  heuristics_check: true
-  similarity_check: false
-  vector_db_check: false
+  callbacks: ["detect_prompt_injection"]
+  prompt_injection_params:
+    heuristics_check: true
+    vector_db_check: false
 
 # A fallback changes the answering model without any change on the client side.
 # LiteLLM reports it in the x-litellm-attempted-fallbacks response header, which
