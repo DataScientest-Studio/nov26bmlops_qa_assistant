@@ -30,6 +30,7 @@ class Settings(BaseModel):
     sut_revision: str | None = None
     maintainers: frozenset[str] = frozenset()
     rag_enabled: bool = False
+    llm_review_enabled: bool = False
 
     @field_validator("chat_model", "litellm_model", "meili_index", "embedding_model_name")
     @classmethod
@@ -62,6 +63,8 @@ class Settings(BaseModel):
                 raise ValueError(f"{name}_KEY must not be empty")
         if self.rag_enabled and self.meili_url is None:
             raise ValueError("RAG_ENABLED requires MEILI_URL and MEILI_KEY")
+        if self.llm_review_enabled and (not self.rag_enabled or self.proxy_url is None):
+            raise ValueError("LLM_REVIEW_ENABLED requires RAG_ENABLED and PROXY_URL/PROXY_KEY")
         return self
 
     @classmethod
@@ -84,6 +87,8 @@ class Settings(BaseModel):
                 "database_path": os.getenv("WORKFLOW_DATABASE_PATH") or ASSISTANT_ROOT / ".data" / "workflow.sqlite3",
                 "sut_revision": os.getenv("SUT_REVISION") or None,
                 "rag_enabled": os.getenv("RAG_ENABLED", "").strip().lower()
+                in {"1", "true", "yes", "on"},
+                "llm_review_enabled": os.getenv("LLM_REVIEW_ENABLED", "").strip().lower()
                 in {"1", "true", "yes", "on"},
                 "maintainers": frozenset(
                     name.strip()

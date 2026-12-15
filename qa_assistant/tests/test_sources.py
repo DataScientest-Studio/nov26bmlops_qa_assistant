@@ -59,11 +59,11 @@ def test_catalogue_is_read_completely(tmp_path):
 
     assert sorted(tickets) == [f"TX-{number}" for number in range(101, 112)]
     assert tickets["TX-101"].spec_sections == ["5.1", "5.2"]
-    assert len(tickets["TX-101"].criteria) == 5
+    assert len(tickets["TX-101"].acceptance_criteria) == 5
     flagged = [
         criterion.id
         for ticket in tickets.values()
-        for criterion in ticket.criteria
+        for criterion in ticket.acceptance_criteria
         if clarification_question(criterion.text)
     ]
     assert sorted(flagged) == ["AC-109-1", "AC-110-1", "AC-111-1"]

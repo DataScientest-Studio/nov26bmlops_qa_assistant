@@ -9,8 +9,8 @@ from backend.api.assistant_api.observability.llm import (
 from backend.api.assistant_api.observability.metrics import metrics
 
 
-def get_llm():
-    settings = Settings.from_env()
+def get_llm(settings: Settings | None = None):
+    settings = settings or Settings.from_env()
     if settings.proxy_url is not None and settings.proxy_key is not None:
         handler = LLMMetricsHandler(metrics, settings.litellm_model, configured_prices())
         return ChatOpenAI(

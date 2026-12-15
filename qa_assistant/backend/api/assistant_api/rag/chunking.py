@@ -91,7 +91,9 @@ def chunk_stories(
             "priority": ticket.priority,
             "spec_sections": list(ticket.spec_sections),
         }
-        criteria = "\n".join(f"{item.id}: {item.text}" for item in ticket.criteria)
+        criteria = "\n".join(
+            f"{item.id}: {item.text}" for item in ticket.acceptance_criteria
+        )
         chunks.append(
             Chunk(
                 key=f"story|{source}|{version}|{ticket.id}",
@@ -101,7 +103,7 @@ def chunk_stories(
                 **common,
             )
         )
-        for item in ticket.criteria:
+        for item in ticket.acceptance_criteria:
             chunks.append(
                 Chunk(
                     key=f"criterion|{source}|{version}|{item.id}",

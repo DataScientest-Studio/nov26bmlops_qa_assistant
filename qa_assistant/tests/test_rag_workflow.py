@@ -73,6 +73,7 @@ def test_retrieval_needs_the_search_service_to_be_configured():
 
 
 def test_rag_is_off_unless_enabled_in_the_environment(monkeypatch):
+    monkeypatch.setenv("LLM_REVIEW_ENABLED", "false")
     for value, expected in [("", False), ("false", False), ("true", True), ("1", True)]:
         monkeypatch.setenv("RAG_ENABLED", value)
         monkeypatch.setenv("MEILI_URL", "http://localhost:7700")

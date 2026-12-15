@@ -36,7 +36,7 @@ def build_cases(tickets: list[Ticket]) -> list[Case]:
     cases = [
         Case(f"{ticket.id}/{item.id}", item.text, tuple(ticket.spec_sections))
         for ticket in tickets
-        for item in ticket.criteria
+        for item in ticket.acceptance_criteria
     ]
     cases.append(Case("TX-999/AC-999-1", UNKNOWN_TICKET_QUERY, ()))
     return cases

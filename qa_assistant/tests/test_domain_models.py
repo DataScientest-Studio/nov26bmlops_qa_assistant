@@ -1,7 +1,7 @@
 import pytest
 
 from backend.api.assistant_api.domain.models import (
-    Criterion,
+    AcceptanceCriterion,
     InvalidTransition,
     ReviewStatus,
     Ticket,
@@ -17,7 +17,9 @@ def test_ticket_defaults_spec_sections_to_a_new_list():
         module="pricing",
         priority="high",
         status="open",
-        criteria=[Criterion(id="AC-101-1", text="Accepts valid input")],
+        acceptance_criteria=[
+            AcceptanceCriterion(id="AC-101-1", text="Accepts valid input")
+        ],
     )
     second = Ticket(
         id="TX-102",
@@ -26,7 +28,7 @@ def test_ticket_defaults_spec_sections_to_a_new_list():
         module="pricing",
         priority="low",
         status="open",
-        criteria=[],
+        acceptance_criteria=[],
     )
 
     first.spec_sections.append("2.1")

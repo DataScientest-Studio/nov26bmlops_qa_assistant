@@ -1,6 +1,6 @@
 from operator import add
 from pydantic import BaseModel, Field, field_validator
-from typing import Annotated, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 
 # CodeAnalysisRequest
@@ -49,6 +49,19 @@ class TestExplanationResult(BaseModel):
 # FreeConversationResult
 class FreeConversationResponse(BaseModel):
     response: str = Field(description="Response from the LLM for free conversation")
+
+
+class Finding(BaseModel):
+    category: Literal["ambiguity", "missing_information", "contradiction"]
+    criterion_id: str | None
+    explanation: str = Field(min_length=1)
+    question: str = Field(min_length=1)
+    spec_indices: list[int]
+
+
+class Assessment(BaseModel):
+    summary: str = Field(min_length=1)
+    findings: list[Finding]
 
 
 # FullPipelineRequest

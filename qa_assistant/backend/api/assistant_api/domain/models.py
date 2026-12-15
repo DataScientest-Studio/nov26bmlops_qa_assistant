@@ -5,7 +5,7 @@ from enum import StrEnum
 from pydantic import BaseModel, Field
 
 
-class Criterion(BaseModel):
+class AcceptanceCriterion(BaseModel):
     id: str
     text: str
 
@@ -17,7 +17,7 @@ class Ticket(BaseModel):
     module: str
     priority: str
     status: str
-    criteria: list[Criterion]
+    acceptance_criteria: list[AcceptanceCriterion]
     spec_sections: list[str] = Field(default_factory=list)
 
 
@@ -98,6 +98,7 @@ class RetrievedPassage(BaseModel):
     end_line: int | None = None
     heading: str = ""
     excerpt: str
+    truncated: bool = False
     score: float | None = None
 
 
@@ -110,6 +111,19 @@ class CriterionResult(BaseModel):
     question: str | None = None
     retrieved_spec: list[RetrievedPassage] = Field(default_factory=list)
     candidate_tests: list[RetrievedPassage] = Field(default_factory=list)
+
+
+class TicketFinding(BaseModel):
+    category: str
+    criterion_id: str | None = None
+    explanation: str
+    question: str
+    spec_evidence: list[RetrievedPassage] = Field(default_factory=list)
+
+
+class TicketAssessment(BaseModel):
+    summary: str
+    findings: list[TicketFinding] = Field(default_factory=list)
 
 
 class SpecCitation(BaseModel):
@@ -147,6 +161,7 @@ class Report(BaseModel):
     title: str | None = None
     summary: str
     criteria: list[CriterionResult] = Field(default_factory=list)
+    ticket_assessment: TicketAssessment | None = None
     citations: list[SpecCitation] = Field(default_factory=list)
     scope: InspectedScope = Field(default_factory=InspectedScope)
     notes: list[str] = Field(default_factory=list)

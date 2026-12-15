@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 class ChunkKind(StrEnum):
     SPEC = "spec"  # one numbered section of the functional specification
-    STORY = "story"  # one ticket with its criteria
+    STORY = "story"  # one ticket with its acceptance criteria
     CRITERION = "criterion"  # one acceptance criterion, verbatim
     TEST = "test"  # one test function of the system under test
     FIXTURE = "fixture"  # one pytest fixture

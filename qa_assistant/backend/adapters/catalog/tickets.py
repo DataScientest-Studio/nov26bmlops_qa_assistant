@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from backend.api.assistant_api.core.sources import SourceError, SourceReader
-from backend.api.assistant_api.domain.models import Criterion, Ticket
+from backend.api.assistant_api.domain.models import AcceptanceCriterion, Ticket
 
 CRITERION = re.compile(r"^(AC-\d+-\d+):\s*(.+)$")
 SECTION_REFERENCE = re.compile(r"§\s*(\d+(?:\.\d+)*)")
@@ -41,12 +41,14 @@ class CatalogueTicketSource:
 
     @staticmethod
     def _ticket(row: dict[str, str]) -> Ticket:
-        criteria = []
+        acceptance_criteria = []
         for part in row["acceptance_criteria"].split("|"):
             match = CRITERION.match(part.strip())
             if match is None:
                 raise CatalogueError(f"Unreadable criterion in {row['ticket_id']}")
-            criteria.append(Criterion(id=match[1], text=match[2].strip()))
+            acceptance_criteria.append(
+                AcceptanceCriterion(id=match[1], text=match[2].strip())
+            )
         references = row["spec_sections"]
         if references is None:
             raise CatalogueError(f"Missing spec sections value in {row['ticket_id']}")
@@ -64,6 +66,6 @@ class CatalogueTicketSource:
             module=row["module"],
             priority=row["priority"],
             status=row["status"],
-            criteria=criteria,
+            acceptance_criteria=acceptance_criteria,
             spec_sections=sections,
         )

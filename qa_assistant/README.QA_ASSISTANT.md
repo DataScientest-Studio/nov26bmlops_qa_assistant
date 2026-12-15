@@ -256,15 +256,34 @@ recorded, but does not fetch a GitHub issue.
 `§5.1 | §5.2`; an empty value means no section is specified. The workflow
 reads these references from the CSV.
 
-This is early processing, not a RAG assessment: it does not call a model,
-assess coverage, or generate or run tests. Every criterion is currently
-reported as `uncertain`. Ambiguity detection uses a short phrase list; an
+By default this is early processing: it does not call a model or assess
+coverage. Set `RAG_ENABLED=true` and `LLM_REVIEW_ENABLED=true` in `.env`,
+run `make rag-up` and `make ingest`, then rebuild and restart the assistant
+and UI (`docker compose up -d --build assistant streamlit`) to enable
+model-assisted review.
+The model reviews the ticket title, story and acceptance criteria against retrieved
+specification excerpts. It reports possible ambiguity, missing information and
+contradictions as findings with clarification questions; cited spec passages
+are shown with their provenance. Test code is not sent to the model, and no
+test cases or coverage judgments are generated. LangSmith callbacks may also
+receive the model inputs. Findings are drafts for human review; no findings
+does not prove a ticket is correct or complete, especially when specification
+context is missing. Model errors block the review. Re-run `make ingest` after
+source changes. Rule-based ambiguity detection uses a short phrase list; an
 unflagged criterion is not necessarily clear.
+
+To use a local model, run an OpenAI-compatible LLM server and configure the
+commented `local-review` entry in `litellm/config.yaml` for its model and URL.
+On Docker Desktop `host.docker.internal` addresses the host; other platforms
+may need another reachable address. Set `LITELLM_MODEL=local-review` in `.env`
+and recreate LiteLLM and the assistant. This selects the model for other
+assistant calls too. TEI provides embeddings, not an LLM. Disable the
+LangSmith callbacks and LangChain tracing separately if prompts must stay local.
 
 | Resulting status         | Meaning                                                                        |
 | ------------------------ | ------------------------------------------------------------------------------ |
-| `awaiting_assessment`    | Inputs are prepared; test assertions have not been assessed.                   |
-| `awaiting_clarification` | At least one criterion needs clarification.                                    |
+| `awaiting_assessment`    | Inputs are prepared or a model draft is ready; human assessment is required.   |
+| `awaiting_clarification` | A rule or model finding needs human clarification.                              |
 | `blocked`                | The ticket is unknown, a required source is unavailable, or processing failed. |
 
 For repeated review requests, an `Idempotency-Key` returns the same review for

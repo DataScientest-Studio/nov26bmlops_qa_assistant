@@ -13,6 +13,7 @@ from backend.api.assistant_api.rag.retriever import IndexRetriever
 from backend.api.assistant_api.store.database import Database
 from backend.api.assistant_api.store.documents import DocumentStore
 from backend.api.assistant_api.store.reviews import ReviewStore
+from backend.api.assistant_api.workflow.assessment import Assessor
 from backend.api.assistant_api.workflow.service import SPEC_SOURCE, ReviewService
 
 
@@ -53,12 +54,18 @@ def build_services(
     settings: Settings,
     on_finished: Callable[[ReviewStatus], None] = lambda status: None,
     retriever: Retriever | None = None,
+    assessor: Assessor | None = None,
 ) -> Services:
     reader = build_reader(settings)
     database = Database(settings.database_path)
     tickets = CatalogueTicketSource(settings.catalogue_path, reader)
     review_store = ReviewStore(database)
     documents = DocumentStore(database)
+    if assessor is None and settings.llm_review_enabled:
+        from backend.api.assistant_api.agents.ticket_review_agent import LLMAssessor
+        from backend.api.assistant_api.core.llm import get_llm
+
+        assessor = LLMAssessor(get_llm(settings))
     reviews = ReviewService(
         tickets=tickets,
         reviews=review_store,
@@ -68,5 +75,6 @@ def build_services(
         sut_revision=settings.sut_revision,
         on_finished=on_finished,
         retriever=retriever if retriever is not None else build_retriever(settings),
+        assessor=assessor,
     )
     return Services(settings, tickets, reviews, review_store, documents)
