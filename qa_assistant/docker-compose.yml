@@ -83,9 +83,12 @@ services:
       LANGSMITH_API_KEY: "${LANGSMITH_API_KEY:-}"
       LANGSMITH_PROJECT: "${LANGSMITH_PROJECT:-ragops}"
       LANGSMITH_BASE_URL: "${LANGSMITH_BASE_URL:-https://api.smith.langchain.com}"
+      LANGSMITH_TRACING: "${LANGSMITH_TRACING:-false}"
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
-    command: ["--config", "/app/config.yaml"]
+      - ./scripts/litellm_entrypoint.py:/app/litellm_entrypoint.py:ro
+    entrypoint: ["python", "/app/litellm_entrypoint.py"]
+    command: ["--port", "4000"]
     depends_on:
       redis:
         condition: service_healthy
@@ -159,6 +162,9 @@ services:
       RAG_ENABLED: "${RAG_ENABLED:-false}"
       RAG_HYBRID_ENABLED: "${RAG_HYBRID_ENABLED:-false}"
       LLM_REVIEW_ENABLED: "${LLM_REVIEW_ENABLED:-false}"
+      LANGSMITH_TRACING: "${LANGSMITH_TRACING:-false}"
+      LANGSMITH_TRACING_V2: "${LANGSMITH_TRACING:-false}"
+      LANGCHAIN_TRACING_V2: "${LANGSMITH_TRACING:-false}"
       TEI_URL: "http://tei-embeddings:80"
       MEILI_URL: "http://meilisearch:7700"
       MEILI_KEY: "${MEILI_KEY:?Set MEILI_KEY in .env (see .env.example)}"

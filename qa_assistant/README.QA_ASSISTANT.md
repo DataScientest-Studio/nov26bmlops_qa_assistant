@@ -150,13 +150,13 @@ the template inside `qa_assistant/` for the assistant.
    or delete an existing account.
 
    `.env` is ignored by Git. Never commit API keys, passwords, or tokens.
-   LiteLLM's LangSmith success and failure callbacks are enabled in
-   `litellm/config.yaml`. With LangSmith credentials configured, they can send
-   prompts and responses (ticket text, specification passages and test code)
-   to LangSmith; consider their sensitivity. To disable the LiteLLM callbacks,
-   remove both callback entries from that file and restart LiteLLM.
-   `LANGSMITH_TRACING` controls LangChain tracing separately; setting it to
-   `false` does not disable LiteLLM's callbacks.
+   `LANGSMITH_TRACING=true` enables both LangChain tracing and LiteLLM's
+   LangSmith success/failure callbacks. With credentials configured, these can
+   send prompts and responses (ticket text, specification passages and test
+   code) to LangSmith; consider their sensitivity. Set `LANGSMITH_TRACING=false`
+   to disable both. Compose also aligns the legacy tracing flags with this
+   setting. Recreate both services after changing the flag:
+   `docker compose up -d --no-deps litellm assistant`. Unset defaults to false.
 
    LiteLLM's `detect_prompt_injection` callback applies a local, heuristic
    check to supported requests. It can miss attacks or reject legitimate text,

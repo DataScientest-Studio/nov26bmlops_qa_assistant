@@ -3,7 +3,11 @@
 import re
 from pathlib import Path
 
+import pytest
 import yaml
+
+from scripts import litellm_entrypoint
+from scripts.litellm_entrypoint import configure_callbacks
 
 ROOT = Path(__file__).resolve().parents[1]
 compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
@@ -40,6 +44,68 @@ def test_litellm_langsmith_callbacks_are_configured():
     settings = litellm["litellm_settings"]
     assert "langsmith" in settings["success_callback"]
     assert "langsmith" in settings["failure_callback"]
+
+
+def test_tracing_flag_disables_only_langsmith_callbacks():
+    settings = {
+        "success_callback": ["langsmith", "other"],
+        "failure_callback": ["langsmith"],
+        "callbacks": ["detect_prompt_injection", "langsmith"],
+    }
+    config = {"litellm_settings": settings}
+    configure_callbacks(config, tracing_enabled=False)
+    assert settings == {
+        "success_callback": ["other"],
+        "failure_callback": [],
+        "callbacks": ["detect_prompt_injection"],
+    }
+
+
+def test_tracing_flag_keeps_enabled_callbacks():
+    settings = {
+        "success_callback": ["langsmith"],
+        "failure_callback": ["langsmith"],
+        "callbacks": ["detect_prompt_injection"],
+    }
+    configure_callbacks({"litellm_settings": settings}, tracing_enabled=True)
+    assert settings["success_callback"] == settings["failure_callback"] == ["langsmith"]
+    assert settings["callbacks"] == ["detect_prompt_injection"]
+
+
+@pytest.mark.parametrize(("flag", "enabled"), [("true", True), ("false", False), (None, False)])
+def test_proxy_entrypoint_applies_environment_flag(tmp_path, monkeypatch, flag, enabled):
+    source = tmp_path / "source.yaml"
+    destination = tmp_path / "effective.yaml"
+    source.write_text(yaml.safe_dump(litellm))
+    monkeypatch.setattr(
+        litellm_entrypoint, "Path",
+        lambda value: source if value == "/app/config.yaml" else destination,
+    )
+    monkeypatch.setattr(litellm_entrypoint.sys, "argv", ["entrypoint", "--port", "4000"])
+    calls = []
+    monkeypatch.setattr(litellm_entrypoint.os, "execv", lambda path, args: calls.append((path, args)))
+    if flag is None:
+        monkeypatch.delenv("LANGSMITH_TRACING", raising=False)
+    else:
+        monkeypatch.setenv("LANGSMITH_TRACING", flag)
+
+    litellm_entrypoint.main()
+
+    settings = yaml.safe_load(destination.read_text())["litellm_settings"]
+    assert ("langsmith" in settings["success_callback"]) is enabled
+    assert ("langsmith" in settings["failure_callback"]) is enabled
+    assert "detect_prompt_injection" in settings["callbacks"]
+    assert calls == [(
+        "/app/docker/prod_entrypoint.sh",
+        ["/app/docker/prod_entrypoint.sh", "--config", str(destination), "--port", "4000"],
+    )]
+
+
+def test_compose_uses_the_same_tracing_flag_for_assistant_and_proxy():
+    expected = "${LANGSMITH_TRACING:-false}"
+    assert compose["litellm"]["environment"]["LANGSMITH_TRACING"] == expected
+    for key in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2"):
+        assert compose["assistant"]["environment"][key] == expected
 
 
 def test_litellm_prompt_injection_heuristics_are_enabled():
