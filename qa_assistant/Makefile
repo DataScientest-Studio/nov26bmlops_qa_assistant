@@ -1,6 +1,6 @@
 # Makefile
 
-.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up ingest
+.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up ingest eval eval-live
 
 # Commit of the inspected checkout, recorded in review reports.
 export SUT_REVISION ?= $(shell git rev-parse HEAD 2>/dev/null)
@@ -46,6 +46,14 @@ rag-up:
 # Runs on the host against the published Meilisearch port; needs make rag-up first.
 ingest:
 	MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} uv run python -m backend.api.assistant_api.rag.ingest
+
+# Retrieval evaluation on the dev set (recall@k, MRR). eval is simulated (in memory);
+# eval-live queries the Meilisearch index filled by make ingest.
+eval:
+	SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.retrieval
+
+eval-live:
+	MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.retrieval --live
 
 down:
 	@echo "⏹️  Stopping QA Assistant services..."
