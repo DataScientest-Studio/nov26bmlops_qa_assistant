@@ -59,6 +59,46 @@ services:
       retries: 12
       start_period: 60s
 
+  local-llm:
+    profiles:
+      - local-llm
+    image: ghcr.io/ggml-org/llama.cpp:server-b13326
+    command:
+      - --hf-repo
+      - lmstudio-community/Qwen3.5-4B-GGUF:Q4_K_M
+      - --hf-file
+      - Qwen3.5-4B-Q4_K_M.gguf
+      - --no-mmproj
+      - --alias
+      - qwen3.5-4b-q4
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --ctx-size
+      - "8192"
+      - --parallel
+      - "1"
+      - --threads
+      - "6"
+      - --n-gpu-layers
+      - "0"
+      - --cache-ram
+      - "0"
+      - --reasoning
+      - "off"
+      - --no-webui
+    volumes:
+      - local_llm_cache:/root/.cache/huggingface
+    networks:
+      - app_network
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10m
+
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
@@ -209,6 +249,7 @@ services:
       AUTH_URL: "http://auth:8001"
       API_URL: "http://assistant:8000"
       DISPLAY_LEGACY_POC_FEATURES: "${DISPLAY_LEGACY_POC_FEATURES:-false}"
+      LITELLM_MODEL: "${LITELLM_MODEL:-groq-gpt-oss}"
     networks:
       - app_network
 
@@ -253,4 +294,5 @@ volumes:
   meili_data:
   redis_data:
   tei_model_cache:
+  local_llm_cache:
   prometheus_data:

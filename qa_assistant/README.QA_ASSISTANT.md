@@ -284,13 +284,32 @@ nonzero if either assessment has invalid citations. To select a different
 ticket or local model, use for example
 `make eval-review EVAL_REVIEW_ARGS="--ticket TX-109 --model qwen3-14b-mlx"`.
 
-To use a local model, run an OpenAI-compatible LLM server and configure the
-commented `local-review` entry in `litellm/config.yaml` for its model and URL.
-On Docker Desktop `host.docker.internal` addresses the host; other platforms
-may need another reachable address. Set `LITELLM_MODEL=local-review` in `.env`
-and recreate LiteLLM and the assistant. This selects the model for other
-assistant calls too. TEI provides embeddings, not an LLM. Disable the
-LangSmith callbacks and LangChain tracing separately if prompts must stay local.
+### Experimental Docker local model
+
+The optional `local-llm` profile serves Qwen3.5-4B Q4_K_M with llama.cpp on CPU.
+Start it with `make local-llm-up`; the first start downloads approximately
+2.7 GB of weights into a persistent Docker volume. Check readiness with
+`docker compose ps local-llm`. The server is not published to the host and has
+no API authentication: only trusted containers should join the application
+network. It uses one inference slot, 8,192 context tokens, six CPU threads and
+thinking disabled. On Docker Desktop for macOS, inference does not use Metal.
+
+To try the model in the UI, set `LITELLM_MODEL=local-review` in `.env`, enable
+the review prerequisites (`RAG_ENABLED=true`, `LLM_REVIEW_ENABLED=true`, a
+running RAG stack and current ingestion), then recreate LiteLLM and the
+assistant and UI with `docker compose up -d --build --no-deps litellm assistant streamlit`. This model
+selection also affects the assistant's other LLM features. The default remains
+`groq-gpt-oss`. Set `LANGSMITH_TRACING=false` before recreating the services
+if inputs and outputs must not be sent to LangSmith. The UI allows up to 600
+seconds for assistant POST requests when `local-review` is selected; other
+models retain the normal 120-second timeout.
+
+For an exploratory comparison without switching the UI's model, run
+`make eval-local-llm` after starting the local model and RAG services. It runs
+in a temporary assistant container with tracing disabled, calls the model
+server directly, and uses an isolated review database. Pass a different dev
+ticket using `EVAL_REVIEW_ARGS="--ticket TX-109"`. It does not evaluate
+human-judged answer quality or use the held-out reference set.
 
 | Resulting status         | Meaning                                                                        |
 | ------------------------ | ------------------------------------------------------------------------------ |

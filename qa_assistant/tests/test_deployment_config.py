@@ -40,6 +40,17 @@ def test_tei_image_is_pinned_and_not_tied_to_one_platform():
     assert "latest" not in service["image"]
 
 
+def test_local_model_is_opt_in_and_reachable_through_litellm():
+    service = compose["local-llm"]
+    assert service["profiles"] == ["local-llm"]
+    assert "ports" not in service
+    assert "local-llm" not in compose["litellm"].get("depends_on", {})
+    assert any("local_llm_cache:" in volume for volume in service["volumes"])
+    model = next(m for m in litellm["model_list"] if m["model_name"] == "local-review")
+    assert model["litellm_params"]["api_base"] == "http://local-llm:8080/v1"
+    assert model["litellm_params"]["model"] == "openai/qwen3.5-4b-q4"
+
+
 def test_litellm_langsmith_callbacks_are_configured():
     settings = litellm["litellm_settings"]
     assert "langsmith" in settings["success_callback"]

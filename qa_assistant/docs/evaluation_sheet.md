@@ -97,13 +97,44 @@ TX-101 included sections 5.1, 5.2, 2, 4 and 5.4. Section 2 reached the
 assessor input; sections 4 and 5.4 may be unrelated to the ticket. This check
 did not call an LLM or assess relevance.
 
+### Qwen3.5-4B Q4_K_M in Docker
+
+On 2026-12-16, the CPU-only llama.cpp server ran one TX-101 comparison
+directly, with hybrid retrieval and tracing disabled. The Mac used an M2 Pro;
+Docker had approximately 8 GiB of memory. Thinking was disabled and the
+context limit was 8,192 tokens. This is exploratory, not a scored benchmark.
+
+| Context | Characters | Input / output tokens | Time | Citation validation |
+|---|---:|---:|---:|---|
+| Retrieved, six passages | 4,094 | 1,738 / 320 | 32.19 s | indices in range |
+| Whole spec, one passage | 7,655 | 2,676 / 2,612 | 164.37 s | invalid indices |
+
+The retrieved response referred to section 5.1 but selected indices for
+sections 2 and 5.3, so passing the index-range check did not establish that
+the evidence supports the finding. The whole-spec response contained
+out-of-range indices and repetitive findings. Human review is needed; these
+two different context formats are not a controlled quality comparison.
+The evaluation exits nonzero when citations fail validation. A separate
+synthetic structured-output request through LiteLLM succeeded.
+
+## Completed
+
+| Item | Status |
+|---|---|
+| Prometheus RAG metrics | implemented: per-search counts, outcomes, latency and returned passages, before workflow selection and validation |
+| Citation feedback | implemented: authenticated helpful/not helpful votes per model-selected evidence passage, persisted per user and review; no quality score calculated |
+| Hybrid (TEI embeddings) | exploratory live retrieval experiment completed; optional workflow mode |
+
+## Configured
+
+| Item | Status |
+|---|---|
+| Recurring retrieval evaluation | workflow configured for pull requests, weekly and manual live retrieval runs; no quality threshold. Scheduled execution has not been verified here. |
+
 ## Pending
 
 | Item | Status |
 |---|---|
-| LLM-backed review quality (with retrieval vs whole spec) | pending |
-| Prometheus RAG metrics | implemented: per-search counts, outcomes, latency and returned passages, before workflow selection and validation |
-| Recurring evaluation | workflow configured for pull requests, weekly and manual live retrieval runs; no quality threshold |
-| Citation feedback | implemented: authenticated helpful/not helpful votes per model-selected evidence passage, persisted per user and review; no quality score calculated |
-| Hybrid (TEI embeddings) | exploratory live retrieval experiment completed; optional workflow mode |
+| LLM-backed review quality (with retrieval vs whole spec) | pending: exploratory runs are not a systematic, human-evaluated comparison |
+| Retrieval relevance and abstention quality | pending: passages can be returned for unrelated or no-reference queries |
 | Final evaluation on `reference_cases.csv` | pending |

@@ -63,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ticket", default="TX-101")
     parser.add_argument("--model", default="qwen3-14b-mlx")
     parser.add_argument("--base-url", default="http://127.0.0.1:1234/v1")
+    parser.add_argument("--timeout", type=float, default=180)
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
@@ -91,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
         )]
         model = ChatOpenAI(
             model=args.model, base_url=args.base_url, api_key="not-needed",
-            temperature=0, timeout=180, max_retries=0,
+            temperature=0, timeout=args.timeout, max_retries=0,
         )
         results = compare(ticket, capture.spec, whole, LLMAssessor(model))
         print(json.dumps({

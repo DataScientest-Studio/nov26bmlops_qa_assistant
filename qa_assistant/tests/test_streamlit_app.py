@@ -89,6 +89,21 @@ def login(app):
     assert not app.exception
 
 
+@pytest.mark.parametrize(("model", "service", "timeout"), [
+    ("local-review", "assistant", 600),
+    ("groq-gpt-oss", "assistant", 120),
+    ("local-review", "auth", 120),
+])
+def test_local_model_gets_longer_assistant_timeout(monkeypatch, model, service, timeout):
+    from frontend.streamlit_ui import api as client
+
+    monkeypatch.setenv("LITELLM_MODEL", model)
+    post = Mock(return_value=Response({}))
+    monkeypatch.setattr(requests, "post", post)
+    client.api_post(client.API_URL if service == "assistant" else client.AUTH_URL, "/test", {})
+    assert post.call_args.kwargs["timeout"] == (5, timeout)
+
+
 def test_registration_and_login(api):
     app = AppTest.from_file(APP_PATH).run()
     app.text_input(key="signup_username").set_value("alice")

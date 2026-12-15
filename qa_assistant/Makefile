@@ -1,6 +1,6 @@
 # Makefile
 
-.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up ingest eval eval-live eval-hybrid eval-review
+.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up local-llm-up ingest eval eval-live eval-hybrid eval-review eval-local-llm
 
 # Commit of the inspected checkout, recorded in review reports.
 export SUT_REVISION ?= $(shell git rev-parse HEAD 2>/dev/null)
@@ -25,7 +25,9 @@ help:
 		'🚕 QA Assistant commands:' \
 		'   make up            Start services and show URLs' \
 		'   make rag-up        Start Meilisearch and the embedding server (RAG profile)' \
+		'   make local-llm-up  Start the optional local Qwen model server' \
 		'   make eval-hybrid   Compare lexical and TEI hybrid retrieval on the dev set' \
+		'   make eval-local-llm  Evaluate the local Qwen model on a dev ticket' \
 		'   make down          Stop services (keep volumes)' \
 		'   make build         Build service images' \
 		'   make rebuild       Stop, build, and start services' \
@@ -42,6 +44,10 @@ up:
 # The first start downloads the embedding model.
 rag-up:
 	docker compose --profile rag up -d meilisearch meili-init tei-embeddings
+
+# Optional CPU model server; the first start downloads the quantized weights.
+local-llm-up:
+	docker compose --profile local-llm up -d local-llm
 
 # Index the specification, the user stories and the existing tests (idempotent).
 # Runs on the host against the published Meilisearch port; needs make rag-up first.
@@ -65,11 +71,21 @@ eval-hybrid:
 
 # Compare live review context with the full specification using a local model.
 eval-review:
-	LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.review $(EVAL_REVIEW_ARGS)
+	LANGSMITH_TRACING=false LANGSMITH_TRACING_V2=false LANGCHAIN_TRACING_V2=false MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.review $(EVAL_REVIEW_ARGS)
+
+# Evaluate the Docker model directly, without LiteLLM callbacks or persistent reviews.
+eval-local-llm:
+	docker compose run --rm --no-deps -T \
+		-e LANGSMITH_TRACING=false -e LANGSMITH_TRACING_V2=false -e LANGCHAIN_TRACING_V2=false \
+		-e LANGSMITH_API_KEY= -e LANGCHAIN_API_KEY= \
+		-v "$(CURDIR)/backend/api/assistant_api:/app/backend/api/assistant_api:ro" \
+		-v "$(CURDIR)/backend/adapters:/app/backend/adapters:ro" \
+		assistant python -m backend.api.assistant_api.evaluation.review \
+		--base-url http://local-llm:8080/v1 --model qwen3.5-4b-q4 --timeout 600 $(EVAL_REVIEW_ARGS)
 
 down:
 	@echo "⏹️  Stopping QA Assistant services..."
-	docker compose --profile monitoring --profile rag down
+	docker compose --profile monitoring --profile rag --profile local-llm down
 
 build:
 	@echo "🏗️  Building service images..."

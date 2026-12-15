@@ -23,12 +23,12 @@ model_list:
       custom_llm_provider: openai
       timeout: 60
 
-  # Optional: configure a separately running OpenAI-compatible local LLM.
-  # - model_name: local-review
-  #   litellm_params:
-  #     model: openai/qwen3-14b-mlx
-  #     api_base: http://host.docker.internal:1234/v1
-  #     api_key: "not-needed"
+  - model_name: local-review
+    litellm_params:
+      model: openai/qwen3.5-4b-q4
+      api_base: http://local-llm:8080/v1
+      api_key: "not-needed"
+      timeout: 600
 
 litellm_settings:
   cache: true
