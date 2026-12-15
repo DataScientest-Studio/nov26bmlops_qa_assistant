@@ -129,6 +129,12 @@ class MemoryIndex:
     def get(self, chunk_id: str) -> Chunk | None:
         return self._chunks.get(chunk_id)
 
+    def current_spec_chunks(self) -> list[Chunk]:
+        return [
+            chunk for chunk in self._chunks.values()
+            if chunk.kind == ChunkKind.SPEC and chunk.current and not chunk.deleted
+        ]
+
     def search(
         self,
         query: str,
@@ -298,6 +304,18 @@ class MeilisearchIndex:
                 return None
             raise
         return Chunk.model_validate(dict(document))
+
+    def current_spec_chunks(self) -> list[Chunk]:
+        chunks: list[Chunk] = []
+        while True:
+            page = self._index.get_documents({
+                "filter": 'kind = "spec" AND current = true AND deleted = false',
+                "limit": self.PAGE,
+                "offset": len(chunks),
+            })
+            chunks.extend(Chunk.model_validate(dict(item)) for item in page.results)
+            if len(page.results) < self.PAGE:
+                return chunks
 
     def search(
         self,

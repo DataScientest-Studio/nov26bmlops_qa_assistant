@@ -44,12 +44,19 @@ def build_reader(settings: Settings) -> SourceReader:
 
 
 def build_retriever(settings: Settings) -> Retriever | None:
-    """Lexical retrieval over the Meilisearch index, when enabled."""
+    """Build the configured retriever over the Meilisearch index."""
     if not settings.rag_enabled:
         return None
     from backend.api.assistant_api.core.clients import create_meili_client
 
-    retriever = IndexRetriever(MeilisearchIndex(create_meili_client(), settings.meili_index))
+    index = MeilisearchIndex(create_meili_client(), settings.meili_index)
+    retriever: Retriever = IndexRetriever(index)
+    if settings.rag_hybrid_enabled:
+        from backend.api.assistant_api.rag.hybrid import HybridRetriever, TEIEmbeddings
+
+        if settings.tei_url is None:
+            raise ValueError("RAG_HYBRID_ENABLED requires TEI_URL")
+        retriever = HybridRetriever(retriever, index, TEIEmbeddings(settings.tei_url, settings.embed_dim))
     return InstrumentedRetriever(retriever, metrics)
 
 

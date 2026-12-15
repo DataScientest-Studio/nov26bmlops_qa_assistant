@@ -32,6 +32,33 @@ an LLM quality measurement.
 
 Missing at k=5: AC-101-5 (live and simulated), AC-101-4 (simulated only).
 
+## Hybrid TEI experiment (live)
+
+The same live Meilisearch specification index and 31 scored dev criteria were
+used for both methods. Hybrid combines the lexical top five with the cosine
+top five from local TEI (`BAAI/bge-small-en-v1.5`, 384 dimensions), using
+equal-weight reciprocal rank fusion with k=60. Inputs are truncated to TEI's
+token limit; no embeddings are written to the index and no LLM is called.
+
+| Method | recall@1 | recall@3 | recall@5 | MRR | avg context chars@3 | total seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| Lexical | 0.839 | 0.935 | 0.984 | 0.938 | 2440 | 0.08 |
+| Hybrid RRF | 0.806 | 0.968 | 1.000 | 0.935 | 2367 | 1.79 |
+
+These are single local runs, not a latency benchmark. Hybrid time includes the
+cold-start embedding of 10 spec chunks, plus the 35 scored and no-reference
+queries; subsequent queries reuse the document cache. At k=5, AC-101-5 misses
+one expected section lexically but not with hybrid. Hybrid improves recall@3
+and recall@5 while recall@1 and MRR decrease slightly. The ticket-level label
+and indirect-reference limitations above apply to both methods, and no LLM
+review quality was measured.
+
+Dense retrieval also returned passages for the synthetic TX-999 no-reference
+query, for which lexical returned none. In the actual workflow TX-999 is blocked
+as an unknown ticket before retrieval. The three real no-reference tickets
+returned passages with both methods; relevance and abstention were not evaluated.
+Use `make eval-hybrid EVAL_HYBRID_ARGS=--json` for per-case results.
+
 ## Abstention
 
 Raw retrieval does not refuse: TX-109..TX-111 still return passages (top scores
@@ -78,5 +105,5 @@ did not call an LLM or assess relevance.
 | Prometheus RAG metrics | implemented: per-search counts, outcomes, latency and returned passages, before workflow selection and validation |
 | Recurring evaluation | workflow configured for pull requests, weekly and manual live retrieval runs; no quality threshold |
 | Citation feedback | implemented: authenticated helpful/not helpful votes per model-selected evidence passage, persisted per user and review; no quality score calculated |
-| Hybrid (TEI embeddings) | pending |
+| Hybrid (TEI embeddings) | exploratory live retrieval experiment completed; optional workflow mode |
 | Final evaluation on `reference_cases.csv` | pending |

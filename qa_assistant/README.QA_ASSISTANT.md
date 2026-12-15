@@ -395,11 +395,11 @@ repository's CI.
 
 ### Retrieval: ingestion and search
 
-Retrieval is lexical: Meilisearch matches exact words, one search per query term,
+By default, retrieval is lexical: Meilisearch matches exact words, one search per query term,
 and a chunk's score adds the weights of the terms it contains (rare terms weigh
 more), so one word missing from the index does not hide the results. Embeddings
-are not computed or used yet; each document opts out of the index's
-user-provided embedder (`_vectors: null`), which Meilisearch otherwise requires. Start the stack and fill the index:
+are not stored in Meilisearch; each document opts out of the index's
+user-provided embedder (`_vectors: null`). Start the stack and fill the index:
 
 ```bash
 make rag-up    # Meilisearch, index setup, TEI
@@ -434,13 +434,46 @@ Rules the ingestion follows:
 To attach candidate passages to review reports, set `RAG_ENABLED=true` in `.env`
 (this requires `MEILI_URL` and `MEILI_KEY`) and recreate the assistant. Each
 criterion then lists up to three specification passages and three test
-candidates with their source, version, `sha` and lines. They are found by text
-search on the criterion wording and are **candidates, not evidence**: coverage
+candidates with their source, version, `sha` and lines. They are retrieved using
+the criterion wording and are **candidates, not evidence**: coverage
 is still reported as `uncertain` until the assertions are inspected. If the
 search service is unreachable, the review continues and a note says so.
 Search results are not restricted to the sections named by the ticket: a
 referenced section can itself refer to another section. Tickets naming no
 sections can therefore also receive passages, which may be irrelevant.
+
+#### Experimental TEI hybrid retrieval
+
+Compare both methods against the same live index and dev tickets, without
+changing the index or running an LLM:
+
+```bash
+make rag-up
+make ingest
+make eval-hybrid
+make eval-hybrid EVAL_HYBRID_ARGS=--json  # includes missed and no-reference cases
+```
+
+The evaluation uses a temporary assistant container with the current local code.
+It requires the assistant image, Meilisearch and TEI; it fails if the live spec
+index differs from the current file. The held-out reference set is not used.
+
+To opt into hybrid spec retrieval in the workflow, set `RAG_ENABLED=true` and
+`RAG_HYBRID_ENABLED=true` in `.env`, then rebuild and recreate the assistant
+(`docker compose up -d --build assistant`). The default for the hybrid flag is
+`false`; test retrieval stays lexical. Compose supplies the internal `TEI_URL`;
+outside Compose, configure that URL and `EMBED_DIM` (384 for the bundled model).
+
+Hybrid retrieval combines the lexical top five and TEI cosine top five using
+equal-weight reciprocal rank fusion (k=60). It calls local TEI directly, not
+LiteLLM, using the BGE query prefix and truncating inputs to the model's token
+limit. Current spec embeddings are cached in memory per assistant process;
+changed chunks and changes in TEI's reported model identity invalidate the
+cache. This assumes TEI reports a changed identity when its model changes.
+An unavailable TEI does not silently fall back to lexical: as with other
+retrieval failures, the review records a retrieval-unavailable note and attaches
+no passages. Dense retrieval has no relevance threshold and may return
+irrelevant passages for unrelated queries.
 
 The index tests also run against a real Meilisearch when
 `MEILI_TEST_URL` and `MEILI_TEST_KEY` point to a disposable instance; otherwise

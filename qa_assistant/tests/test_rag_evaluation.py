@@ -5,11 +5,17 @@ from backend.api.assistant_api.evaluation.retrieval import (
     recall_at,
     reciprocal_rank,
 )
-from backend.api.assistant_api.evaluation import retrieval
+import json
+
+import pytest
+
+from backend.api.assistant_api.evaluation import hybrid, retrieval
 from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.rag.chunking import chunk_specification
 from backend.api.assistant_api.rag.index import MemoryIndex
 from backend.api.assistant_api.rag.retriever import IndexRetriever
+from backend.api.assistant_api.store.documents import content_hash
+from backend.api.assistant_api.workflow.service import SPEC_SOURCE
 from workflow_fixtures import SPEC, make_settings
 
 
@@ -47,3 +53,45 @@ def test_evaluation_fails_if_there_are_no_scored_cases(tmp_path, monkeypatch, ca
 
     assert retrieval.main([]) == 1
     assert "No criteria with expected sections" in capsys.readouterr().err
+
+
+def test_hybrid_evaluation_uses_same_cases_and_rejects_stale_index(tmp_path, monkeypatch, capsys):
+    settings = make_settings(tmp_path).model_copy(update={
+        "meili_url": "http://meili:7700", "tei_url": "http://tei:80",
+    })
+    index = MemoryIndex()
+    chunks = chunk_specification(
+        SPEC, source=SPEC_SOURCE, revision=1, content_hash=content_hash(SPEC)
+    )
+    index.upsert(chunks)
+
+    class Embeddings:
+        def __init__(self, url, dimensions):
+            pass
+
+        def info(self):
+            return {"model_id": "test-model"}
+
+        def signature(self):
+            return "test-model"
+
+        def embed(self, texts):
+            return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(Settings, "from_env", lambda: settings)
+    monkeypatch.setattr(hybrid, "create_meili_client", lambda: None)
+    monkeypatch.setattr(hybrid, "MeilisearchIndex", lambda client, uid: index)
+    monkeypatch.setattr(hybrid, "TEIEmbeddings", Embeddings)
+    assert hybrid.main(["--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    lexical = result["results"]["lexical"]["report"]
+    dense = result["results"]["hybrid_rrf"]["report"]
+    assert result["embedding_model"] == "test-model"
+    assert lexical["cases"] == dense["cases"] == 2
+    assert [case["case"] for case in lexical["abstention"]] == [
+        case["case"] for case in dense["abstention"]
+    ]
+
+    index.upsert([chunks[0].model_copy(update={"text": "stale"})])
+    with pytest.raises(RuntimeError, match="does not match"):
+        hybrid.main(["--json"])

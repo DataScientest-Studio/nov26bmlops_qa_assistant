@@ -86,7 +86,7 @@ class CoverageStatus(StrEnum):
 
 
 class RetrievedPassage(BaseModel):
-    """A passage found by text search. A candidate to inspect, not evidence."""
+    """A retrieved passage. A candidate to inspect, not evidence."""
 
     kind: str
     chunk_id: str | None = None

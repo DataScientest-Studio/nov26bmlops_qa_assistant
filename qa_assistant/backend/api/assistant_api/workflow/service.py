@@ -36,7 +36,7 @@ logger = logging.getLogger("qa_assistant.workflow")
 SPEC_SOURCE = "docs/FUNCTIONAL_SPEC.md"
 EXCERPT_CHARS = 800
 RETRIEVAL_NOTE = (
-    "Retrieved passages are found by text search on the criterion wording. They are "
+    "Retrieved passages are found using the criterion wording. They are "
     "candidates to inspect, not evidence that a criterion is covered."
 )
 

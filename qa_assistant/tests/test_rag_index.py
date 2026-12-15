@@ -53,6 +53,18 @@ def test_search_finds_the_matching_chunk(index):
     assert keys(index.search("which zones are accepted", k=3))[0] == "a"
 
 
+def test_current_spec_chunks_exclude_other_kinds_and_retired_or_deleted(index):
+    index.upsert([
+        chunk("spec-current", "current", source="spec.md", version="2"),
+        chunk("spec-old", "old", source="spec.md", version="1"),
+        chunk("spec-deleted", "deleted", source="deleted.md"),
+        chunk("test", "test", source="test.py", kind=ChunkKind.TEST),
+    ])
+    index.retire("spec.md", "2")
+    index.mark_deleted("deleted.md")
+    assert [item.key for item in index.current_spec_chunks()] == ["spec-current"]
+
+
 def test_upsert_twice_does_not_duplicate(index):
     items = [chunk("a", "alpha"), chunk("b", "beta")]
     index.upsert(items)

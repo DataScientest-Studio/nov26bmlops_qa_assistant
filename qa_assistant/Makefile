@@ -1,6 +1,6 @@
 # Makefile
 
-.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up ingest eval eval-live eval-review
+.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up ingest eval eval-live eval-hybrid eval-review
 
 # Commit of the inspected checkout, recorded in review reports.
 export SUT_REVISION ?= $(shell git rev-parse HEAD 2>/dev/null)
@@ -25,6 +25,7 @@ help:
 		'🚕 QA Assistant commands:' \
 		'   make up            Start services and show URLs' \
 		'   make rag-up        Start Meilisearch and the embedding server (RAG profile)' \
+		'   make eval-hybrid   Compare lexical and TEI hybrid retrieval on the dev set' \
 		'   make down          Stop services (keep volumes)' \
 		'   make build         Build service images' \
 		'   make rebuild       Stop, build, and start services' \
@@ -54,6 +55,13 @@ eval:
 
 eval-live:
 	MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.retrieval --live
+
+# Evaluate against the live index and internal TEI without changing running services.
+eval-hybrid:
+	docker compose run --rm --no-deps -T \
+		-v "$(CURDIR)/backend/api/assistant_api:/app/backend/api/assistant_api:ro" \
+		-v "$(CURDIR)/backend/adapters:/app/backend/adapters:ro" \
+		assistant python -m backend.api.assistant_api.evaluation.hybrid $(EVAL_HYBRID_ARGS)
 
 # Compare live review context with the full specification using a local model.
 eval-review:
