@@ -1,6 +1,12 @@
 """Durable review records and their state transitions."""
 
+import hashlib
+from datetime import datetime, timezone
+
 from backend.api.assistant_api.domain.models import (
+    CitationFeedbackRequest,
+    CitationFeedbackSummary,
+    CitationTarget,
     Report,
     Review,
     ReviewEvent,
@@ -12,6 +18,39 @@ from backend.api.assistant_api.store.database import Database
 
 class IdempotencyConflict(Exception):
     pass
+
+
+class ReviewNotFound(Exception):
+    pass
+
+
+class CitationNotFound(Exception):
+    pass
+
+
+class CitationChanged(Exception):
+    pass
+
+
+def _target_hash(review: Review, target: CitationTarget) -> str | None:
+    report = review.report
+    if report is None:
+        return None
+    if target.target_type == "citation":
+        items = report.citations
+        context = None
+    else:
+        assessment = report.ticket_assessment
+        if assessment is None or target.finding_index is None:
+            return None
+        if target.finding_index >= len(assessment.findings):
+            return None
+        context = assessment.findings[target.finding_index]
+        items = context.spec_evidence
+    if target.citation_index >= len(items):
+        return None
+    value = context if context is not None else items[target.citation_index]
+    return hashlib.sha256(value.model_dump_json().encode()).hexdigest()
 
 
 class ReviewStore:
@@ -101,6 +140,63 @@ class ReviewStore:
                 (limit,),
             ).fetchall()
             return [self._load(db, row["id"]) for row in rows]
+
+    def save_feedback(self, review_id: str, actor: str, feedback: CitationFeedbackRequest) -> None:
+        with self._database.transaction(write=True) as db:
+            review = self._load(db, review_id)
+            if review is None:
+                raise ReviewNotFound()
+            target_hash = _target_hash(review, feedback)
+            if target_hash is None:
+                raise CitationNotFound()
+            expected_hash = hashlib.sha256(feedback.expected.model_dump_json().encode()).hexdigest()
+            if target_hash != expected_hash:
+                raise CitationChanged()
+            now = datetime.now(timezone.utc).isoformat()
+            db.execute(
+                "INSERT INTO citation_feedback "
+                "(review_id, target_type, finding_index, citation_index, target_hash, "
+                "actor, helpful, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (review_id, target_type, finding_index, citation_index, actor) "
+                "DO UPDATE SET target_hash = excluded.target_hash, helpful = excluded.helpful, "
+                "updated_at = excluded.updated_at",
+                (
+                    review_id, feedback.target_type,
+                    feedback.finding_index if feedback.finding_index is not None else -1,
+                    feedback.citation_index, target_hash, actor, feedback.helpful, now, now,
+                ),
+            )
+
+    def feedback(self, review_id: str, actor: str) -> list[CitationFeedbackSummary]:
+        with self._database.transaction() as db:
+            review = self._load(db, review_id)
+            if review is None:
+                raise ReviewNotFound()
+            rows = db.execute(
+                "SELECT * FROM citation_feedback WHERE review_id = ?", (review_id,)
+            ).fetchall()
+            summaries: dict[tuple[str, int, int], CitationFeedbackSummary] = {}
+            for row in rows:
+                target = CitationTarget(
+                    target_type=row["target_type"],
+                    finding_index=row["finding_index"] if row["finding_index"] >= 0 else None,
+                    citation_index=row["citation_index"],
+                )
+                if _target_hash(review, target) != row["target_hash"]:
+                    continue
+                key = (row["target_type"], row["finding_index"], row["citation_index"])
+                if key not in summaries:
+                    summaries[key] = CitationFeedbackSummary(
+                        **target.model_dump(), helpful_count=0, not_helpful_count=0, my_vote=None
+                    )
+                summary = summaries[key]
+                if row["helpful"]:
+                    summary.helpful_count += 1
+                else:
+                    summary.not_helpful_count += 1
+                if row["actor"] == actor:
+                    summary.my_vote = bool(row["helpful"])
+            return list(summaries.values())
 
     @staticmethod
     def _record(db, review_id, current, new, reason, at) -> None:

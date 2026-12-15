@@ -313,6 +313,28 @@ make demo
 The **Ticket review** and **Monitoring** pages are available in the Streamlit
 sidebar after signing in.
 
+In **Ticket review**, expand a model finding's evidence to mark it helpful or
+not helpful. Standalone ticket-named specification sections are not shown as
+model findings. Each user can change their vote; the counts
+and their selection are saved in SQLite. Reopen a review from **Recent reviews**
+(up to 50). Repeated evidence in different findings is rated separately.
+These votes are human feedback, not an automatic relevance score. Evidence is
+retrieved from Meilisearch using the model-selected indices and recorded chunk
+identities. The returned excerpt is checked against what the model saw; missing
+or changed chunks and an unavailable index produce an error, not a stored-text
+fallback. Reviews created before source indices were saved cannot use this
+lookup.
+
+The authenticated `GET /reviews/{review_id}/feedback` returns counts and the
+current user's vote for each rated source. To submit a vote, `POST` to the same
+path with `target_type` (`citation` or `evidence`), zero-based
+`citation_index`, `finding_index` (null for a citation), `helpful` (boolean),
+and `expected`: the displayed object from `report.citations` for a citation,
+or the complete object from `report.ticket_assessment.findings` for evidence.
+If the displayed object has changed, the API returns 409; reload the review
+before voting. Votes for an earlier source or finding are not counted against
+its replacement.
+
 ## Documents
 
 Document edits create immutable revisions; deletion marks a document as
@@ -408,6 +430,9 @@ candidates with their source, version, `sha` and lines. They are found by text
 search on the criterion wording and are **candidates, not evidence**: coverage
 is still reported as `uncertain` until the assertions are inspected. If the
 search service is unreachable, the review continues and a note says so.
+Search results are not restricted to the sections named by the ticket: a
+referenced section can itself refer to another section. Tickets naming no
+sections can therefore also receive passages, which may be irrelevant.
 
 The index tests also run against a real Meilisearch when
 `MEILI_TEST_URL` and `MEILI_TEST_KEY` point to a disposable instance; otherwise
@@ -444,7 +469,7 @@ costs. The authentication service is not currently monitored.
 RAG retrieval metrics track individual searches by kind and outcome
 (`success`, `empty`, `error`), search latency and the number of returned
 passages. The Monitoring page shows process totals and a per-kind breakdown.
-Counts are before the review workflow filters or truncates passages; they do
+Counts are before the review workflow selects, validates or truncates passages; they do
 not measure retrieval relevance or LLM context size. Ingestion and standalone
 evaluation commands run separately and are not included in the API's totals.
 API counters reset when the assistant process restarts; Prometheus retains
@@ -467,6 +492,8 @@ scraped history in its volume.
 | Assistant | 8000 | `GET /tickets`                           | List catalogue tickets.                                       |
 | Assistant | 8000 | `GET, POST /reviews`                     | List or request reviews.                                      |
 | Assistant | 8000 | `GET /reviews/{review_id}`               | Retrieve a review.                                            |
+| Assistant | 8000 | `GET /reviews/{review_id}/findings/{finding_index}/evidence` | Resolve model-selected evidence from Meilisearch. |
+| Assistant | 8000 | `GET, POST /reviews/{review_id}/feedback` | Read citation feedback counts or save a vote.                |
 | Assistant | 8000 | `GET, POST /documents`                   | List or add documents.                                        |
 | Assistant | 8000 | `PUT, DELETE /documents/{document_id}`   | Edit or delete a document.                                    |
 | Assistant | 8000 | `GET /documents/{document_id}/revisions` | List document revisions.                                      |

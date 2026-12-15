@@ -13,7 +13,9 @@ Numbers not measured yet are `pending`.
   (unknown ticket).
 - `reference_cases.csv` is not used. It is reserved for the final evaluation.
 - Limit: references are per ticket, not per criterion, so a criterion that belongs to
-  only one of two cited sections is still expected to find both. Recall is a lower bound.
+  only one of two cited sections is still expected to find both. Indirect references,
+  such as TX-101's section 2 via section 5.1, are absent from the expected set; the
+  scores do not measure retrieval of all relevant context.
 
 ## Retrieval (spec chunks, lexical)
 
@@ -24,7 +26,7 @@ Numbers not measured yet are `pending`.
 | Whole spec in prompt (baseline) | n/a | 1.000 | 1.000 | 1.000 | n/a | 7655 |
 
 The k=3 character count is per criterion over raw retrieval results, not the
-actual LLM payload: the workflow filters, truncates and deduplicates passages
+actual LLM payload: the workflow selects, validates, truncates and deduplicates passages
 across criteria. The whole-spec row is a theoretical retrieval baseline, not
 an LLM quality measurement.
 
@@ -33,9 +35,9 @@ Missing at k=5: AC-101-5 (live and simulated), AC-101-4 (simulated only).
 ## Abstention
 
 Raw retrieval does not refuse: TX-109..TX-111 still return passages (top scores
-0.9 to 4.0 live). TX-999 returns none. The review workflow currently filters
-out all spec passages when a ticket names no sections. Abstention quality has
-not been measured.
+0.9 to 4.0 live). TX-999 returns none. The workflow no longer excludes passages
+when a ticket names no sections, so unrelated results may reach the model.
+Abstention quality has not been measured.
 
 ## Exploratory LLM review: TX-101
 
@@ -45,10 +47,10 @@ exploratory run, not a scored benchmark or an end-to-end LiteLLM/API test.
 
 | Context | Observation |
 |---|---|
-| Live retrieval and workflow filter | Sections 5.1 and 5.2 reached the model; 5.1 was truncated. The model returned indices outside the two-passage list, so validation blocked the review. |
+| Live retrieval and the then-active workflow filter | Sections 5.1 and 5.2 reached the model; 5.1 was truncated. The model returned indices outside the two-passage list, so validation blocked the review. |
 | Full specification | All 7,655 characters were supplied as one passage. The model again returned invalid indices, so validation failed. |
 
-The retrieved-context response identified missing section 2, which the filter
+The retrieved-context response identified missing section 2, which the previous filter
 excluded, but also reported a contradiction about an empty body that section
 5.1 explicitly says is valid. The full-spec response likewise contained
 questionable findings. The two context formats also differed in passage count,
@@ -63,13 +65,18 @@ tokens and 544 output tokens (35.26 s); full spec used 7,655 characters,
 citation validation. These are single-run observations, not quality scores or
 a reliable latency comparison.
 
+After removing the section-name filter, a live Meilisearch context capture for
+TX-101 included sections 5.1, 5.2, 2, 4 and 5.4. Section 2 reached the
+assessor input; sections 4 and 5.4 may be unrelated to the ticket. This check
+did not call an LLM or assess relevance.
+
 ## Pending
 
 | Item | Status |
 |---|---|
 | LLM-backed review quality (with retrieval vs whole spec) | pending |
-| Prometheus RAG metrics | implemented: per-search counts, outcomes, latency and returned passages, before workflow filtering |
+| Prometheus RAG metrics | implemented: per-search counts, outcomes, latency and returned passages, before workflow selection and validation |
 | Recurring evaluation | workflow configured for pull requests, weekly and manual live retrieval runs; no quality threshold |
-| Citation feedback | pending |
+| Citation feedback | implemented: authenticated helpful/not helpful votes per model-selected evidence passage, persisted per user and review; no quality score calculated |
 | Hybrid (TEI embeddings) | pending |
 | Final evaluation on `reference_cases.csv` | pending |

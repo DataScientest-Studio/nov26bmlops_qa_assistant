@@ -22,8 +22,10 @@ class Response:
 
 
 REVIEW = {
+    "id": "review-1",
     "ticket_id": "TX-109",
     "status": "awaiting_clarification",
+    "created_at": "2026-01-01",
     "report": {
         "mode": "simulated",
         "title": "Fast enough API",
@@ -71,6 +73,10 @@ def api(monkeypatch):
         assert headers == {"Authorization": "Bearer token"}
         if url.endswith("/tickets"):
             return Response([{"id": "TX-109", "title": "Fast", "status": "ready_for_test"}])
+        if url.endswith("/reviews"):
+            return Response([])
+        if url.endswith("/feedback"):
+            return Response([])
         return Response(SUMMARY)
 
     mocks = Mock(post=Mock(side_effect=post), get=Mock(side_effect=get))
@@ -102,15 +108,17 @@ def test_review_page_shows_the_question_of_an_ambiguous_ticket(api):
 def test_review_page_shows_model_evidence(api):
     review = deepcopy(REVIEW)
     review["report"]["mode"] = "llm"
+    excerpt = "### Responses\n\n| Situation | Status |\n| --- | --- |\n| Invalid | `422` |"
     review["report"]["ticket_assessment"] = {
         "summary": "Clarification needed.",
         "findings": [{
             "category": "contradiction", "criterion_id": "AC-109-1",
             "explanation": "The limit differs.", "question": "Which limit applies?",
+            "spec_indices": [0],
             "spec_evidence": [{
                 "source": "docs/FUNCTIONAL_SPEC.md", "section": "5.1",
                 "version": "1", "line": 12, "content_hash": "abc",
-                "excerpt": "The limit is 5.",
+                "excerpt": "Stored snapshot; do not display.",
             }],
         }],
     }
@@ -118,12 +126,107 @@ def test_review_page_shows_model_evidence(api):
         Response({"session_id": "alice", "access_token": "token"})
         if url.endswith("/login") else Response(review, 201)
     )
+    original_get = api.get.side_effect
+    api.get.side_effect = lambda url, headers, timeout: (
+        Response([{"spec_index": 0, "passage": {
+            **review["report"]["ticket_assessment"]["findings"][0]["spec_evidence"][0],
+            "excerpt": excerpt,
+        }}])
+        if url.endswith("/evidence") else original_get(url, headers, timeout)
+    )
     app = open_page("Ticket review")
     next(item for item in app.button if item.label == "Request review").click().run()
     assert not app.exception
     assert any("5.1" in item.label for item in app.expander)
-    assert any(item.value == "The limit is 5." for item in app.code)
+    assert any(item.value == excerpt for item in app.markdown)
+    assert not any(item.value == "Stored snapshot; do not display." for item in app.markdown)
     assert any(item.value == "Which limit applies?" for item in app.warning)
+    api.get.side_effect = lambda url, headers, timeout: (
+        Response({"detail": "Specification index is unavailable."}, 503)
+        if url.endswith("/evidence") else original_get(url, headers, timeout)
+    )
+    app.run()
+    assert any("Specification index is unavailable" in item.value for item in app.error)
+    assert not any(item.value == "Stored snapshot; do not display." for item in app.markdown)
+
+
+def test_feedback_buttons_save_and_restore_model_evidence(api):
+    review = deepcopy(REVIEW)
+    review["report"]["citations"] = [{
+        "section": "5.1", "revision": 1, "heading": "Limit",
+        "reason": "Referenced", "text": "The limit is 5.",
+    }]
+    review["report"]["ticket_assessment"] = {
+        "summary": "Check the limit.",
+        "findings": [{
+            "category": "missing", "explanation": "Missing limit.", "question": "Which?",
+            "spec_indices": [0],
+            "spec_evidence": [{
+                "source": "spec.md", "section": "5.1", "version": "1",
+                "line": 12, "content_hash": "abc", "excerpt": "The limit is 5.",
+            }],
+        }, {
+            "category": "missing", "explanation": "Other limit.", "question": "Which?",
+            "spec_indices": [1],
+            "spec_evidence": [{
+                "source": "spec.md", "section": "5.2", "version": "1",
+                "line": 20, "content_hash": "abc", "excerpt": "Other evidence.",
+            }],
+        }],
+    }
+    votes = {}
+
+    def post(url, json, headers, timeout):
+        if url.endswith("/login"):
+            return Response({"session_id": "alice", "access_token": "token"})
+        if url.endswith("/feedback"):
+            key = (json["target_type"], json["finding_index"], json["citation_index"])
+            votes[key] = json["helpful"]
+            return Response({"saved": True})
+        return Response(review, 201)
+
+    def get(url, headers, timeout):
+        if url.endswith("/tickets"):
+            return Response([])
+        if url.endswith("/reviews"):
+            return Response([review])
+        if url.endswith("/reviews/review-1"):
+            return Response(review)
+        if url.endswith("/evidence"):
+            finding_index = int(url.split("/")[-2])
+            finding = review["report"]["ticket_assessment"]["findings"][finding_index]
+            return Response([{"spec_index": finding["spec_indices"][0], "passage": finding["spec_evidence"][0]}])
+        return Response([
+            {
+                "target_type": key[0], "finding_index": key[1], "citation_index": key[2],
+                "helpful_count": int(value), "not_helpful_count": int(not value),
+                "my_vote": value,
+            }
+            for key, value in votes.items()
+        ])
+
+    api.post.side_effect = post
+    api.get.side_effect = get
+    app = open_page("Ticket review")
+    next(item for item in app.button if item.label == "Request review").click().run()
+    assert not app.exception
+    assert len([item for item in app.button if item.label == "Helpful"]) == 2
+    assert not any(item.label.startswith("Specification 5.1 (revision") for item in app.expander)
+    next(item for item in app.button if item.key == "feedback-review-1-evidence-1-0-True").click().run()
+    assert votes[("evidence", 1, 0)] is True
+    assert next(item for item in app.button if item.key == "feedback-review-1-evidence-1-0-True").disabled
+    next(item for item in app.button if item.key == "feedback-review-1-evidence-1-0-False").click().run()
+    next(item for item in app.button if item.key == "feedback-review-1-evidence-0-0-True").click().run()
+    assert votes == {("evidence", 1, 0): False, ("evidence", 0, 0): True}
+    assert not app.exception
+    app = open_page("Ticket review")
+    app.selectbox[0].set_value("review-1").run()
+    next(item for item in app.button if item.label == "Load review").click().run()
+    assert next(item for item in app.button if item.key == "feedback-review-1-evidence-1-0-False").disabled
+    assert next(item for item in app.button if item.key == "feedback-review-1-evidence-0-0-True").disabled
+    assert any(item.value == "Your feedback: Not helpful" for item in app.caption)
+    assert any(item.value == "Your feedback: Helpful" for item in app.caption)
+    assert not app.exception
 
 
 def test_blocked_review_does_not_claim_ticket_was_not_found(api):
@@ -168,7 +271,7 @@ def test_monitoring_page_shows_retrieval_metrics(api):
     assert metrics["Empty searches"] == "1"
     assert metrics["Search errors"] == "1"
     assert metrics["Average search latency"] == "12.5 ms"
-    assert any("before workflow filtering" in item.value for item in app.caption)
+    assert any("before workflow selection and validation" in item.value for item in app.caption)
 
 
 def test_expired_token_returns_to_sign_in(api):

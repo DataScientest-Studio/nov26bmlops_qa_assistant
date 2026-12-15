@@ -12,6 +12,8 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Protocol
 
+from meilisearch.errors import MeilisearchApiError
+
 from backend.api.assistant_api.rag.models import Chunk, ChunkKind, Passage
 
 # Only these fields are searched. The spec references of a story are not among them.
@@ -123,6 +125,9 @@ class MemoryIndex:
 
     def count(self) -> int:
         return len(self._chunks)
+
+    def get(self, chunk_id: str) -> Chunk | None:
+        return self._chunks.get(chunk_id)
 
     def search(
         self,
@@ -284,6 +289,15 @@ class MeilisearchIndex:
 
     def count(self) -> int:
         return self._index.get_stats().number_of_documents
+
+    def get(self, chunk_id: str) -> Chunk | None:
+        try:
+            document = self._index.get_document(chunk_id)
+        except MeilisearchApiError as exc:
+            if exc.code == "document_not_found":
+                return None
+            raise
+        return Chunk.model_validate(dict(document))
 
     def search(
         self,

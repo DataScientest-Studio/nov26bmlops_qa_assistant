@@ -8,8 +8,10 @@ from backend.api.assistant_api.agents.ticket_review_agent import LLMAssessor
 from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.core.schemas import Assessment, Finding
 from backend.api.assistant_api.domain.models import CoverageStatus, RetrievedPassage, ReviewStatus
-from backend.api.assistant_api.store.documents import HeldOutDocument
+from backend.api.assistant_api.rag.models import Chunk, ChunkKind, Passage
+from backend.api.assistant_api.store.documents import HeldOutDocument, content_hash
 from backend.api.assistant_api.workflow.factory import build_services
+from backend.api.assistant_api.workflow.service import SPEC_SOURCE
 from test_rag_ingest import Setup
 
 
@@ -83,6 +85,41 @@ def test_ticket_without_spec_still_reviewed_for_ambiguity(setup):
     assert len(assessor.calls) == 1
     assert review.report.ticket_assessment.findings[0].spec_evidence == []
     assert review.report.criteria[0].question
+
+
+@pytest.mark.parametrize(("ticket_id", "criterion_id"), [
+    ("TX-1", "AC-1-1"),
+    ("TX-2", "AC-2-1"),
+])
+def test_unnamed_sections_reach_model_and_can_be_cited(setup, ticket_id, criterion_id):
+    digest = content_hash((setup.settings.sut_path / SPEC_SOURCE).read_text(encoding="utf-8"))
+
+    class RankedRetriever:
+        def search(self, query, *, k=5, kind=None, filters=None):
+            if kind != ChunkKind.SPEC:
+                return []
+            assert k == 5
+            return [
+                Passage(chunk=Chunk(
+                    key=section, kind=ChunkKind.SPEC, source=SPEC_SOURCE,
+                    version="1", content_hash=digest, section=section,
+                    line=index + 1, text=f"Section {section}",
+                ))
+                for index, section in enumerate(["2", "1.1", "3", "4", "5"])
+            ]
+
+    assessor = FakeAssessor([finding(criterion_id=criterion_id)])
+    services = build_services(setup.settings, retriever=RankedRetriever(), assessor=assessor)
+    review, _ = services.reviews.request_review(ticket_id, "alice")
+
+    assert review.status == ReviewStatus.AWAITING_CLARIFICATION
+    assert all(
+        [passage.section for passage in criterion.retrieved_spec] == ["2", "1.1", "3"]
+        for criterion in review.report.criteria
+    )
+    assert [passage.section for passage in assessor.calls[0][1]] == ["2", "1.1", "3"]
+    assert review.report.ticket_assessment.findings[0].spec_evidence[0].section == "2"
+    assert bool(review.report.citations) == (ticket_id == "TX-1")
 
 
 def test_no_findings_does_not_claim_ticket_is_complete(setup):

@@ -42,7 +42,7 @@ def monitoring_page():
         average = rag["average_ms"]
         columns[3].metric("Average search latency", "unknown" if average is None else f"{average} ms")
         st.caption(
-            f"{rag['returned_passages']} passages returned before workflow filtering. "
+            f"{rag['returned_passages']} passages returned before workflow selection and validation. "
             "Counts include individual spec and test searches."
         )
         if rag["by_kind"]:

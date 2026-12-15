@@ -150,7 +150,7 @@ class ReviewService:
             self._criterion_result(item.id, item.text)
             for item in ticket.acceptance_criteria
         ]
-        criteria = self._retrieve(ticket, criteria, notes)
+        criteria = self._retrieve(criteria, notes)
         assessment = None
         if self._assessor is not None:
             assessment = self._assess(ticket, criteria, spec_hash, notes)
@@ -204,8 +204,6 @@ class ReviewService:
                 if passage.source != SPEC_SOURCE or passage.content_hash != spec_hash:
                     stale = True
                     continue
-                if not self._is_named_spec_section(passage.section, ticket.spec_sections):
-                    continue
                 key = (passage.section, passage.line)
                 if key not in seen:
                     seen.add(key)
@@ -226,7 +224,7 @@ class ReviewService:
         return assessment
 
     def _retrieve(
-        self, ticket: Ticket, criteria: list[CriterionResult], notes: list[str]
+        self, criteria: list[CriterionResult], notes: list[str]
     ) -> list[CriterionResult]:
         """Attach candidate passages. A retrieval failure never blocks the review."""
         if self._retriever is None:
@@ -234,17 +232,7 @@ class ReviewService:
         enriched = []
         try:
             for item in criteria:
-                retrieved_spec = self._search(item.text, ChunkKind.SPEC, k=5)
-                # This filter excludes unnamed sections, including potentially relevant
-                # ones (e.g. section 2 for TX-101). Search is currently lexical;
-                # TEI embeddings are not used by retrieval. Semantic or hybrid search
-                # could improve ranking but cannot guarantee relevance or overcome this
-                # filter; compare approaches on the same evaluation set.
-                retrieved_spec = [
-                    passage
-                    for passage in retrieved_spec
-                    if self._is_named_spec_section(passage.section, ticket.spec_sections)
-                ][:3]
+                retrieved_spec = self._search(item.text, ChunkKind.SPEC, k=5)[:3]
                 enriched.append(
                     item.model_copy(
                         update={
@@ -270,21 +258,11 @@ class ReviewService:
         ]
 
     @staticmethod
-    def _is_named_spec_section(
-        section: str | None, named_sections: list[str]
-    ) -> bool:
-        if section is None or not named_sections:
-            return False
-        return any(
-            section == named or section.startswith(f"{named}.")
-            for named in named_sections
-        )
-
-    @staticmethod
     def _passage(passage: Passage) -> RetrievedPassage:
         chunk = passage.chunk
         return RetrievedPassage(
             kind=chunk.kind.value,
+            chunk_id=chunk.id,
             source=chunk.source,
             version=chunk.version,
             content_hash=chunk.content_hash,

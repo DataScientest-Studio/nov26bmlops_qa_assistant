@@ -33,6 +33,7 @@ def apply_assessment(
             criterion_id=finding.criterion_id,
             explanation=finding.explanation,
             question=finding.question,
+            spec_indices=indices,
             spec_evidence=[spec[i] for i in indices],
         ))
     return TicketAssessment(summary=assessment.summary, findings=findings)

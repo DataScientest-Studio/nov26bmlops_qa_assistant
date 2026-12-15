@@ -1,8 +1,9 @@
 """Domain models for catalogue tickets and their reviews."""
 
 from enum import StrEnum
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, model_validator
 
 
 class AcceptanceCriterion(BaseModel):
@@ -88,6 +89,7 @@ class RetrievedPassage(BaseModel):
     """A passage found by text search. A candidate to inspect, not evidence."""
 
     kind: str
+    chunk_id: str | None = None
     source: str
     version: str
     content_hash: str
@@ -118,7 +120,13 @@ class TicketFinding(BaseModel):
     criterion_id: str | None = None
     explanation: str
     question: str
+    spec_indices: list[int] | None = None
     spec_evidence: list[RetrievedPassage] = Field(default_factory=list)
+
+
+class FindingEvidence(BaseModel):
+    spec_index: int
+    passage: RetrievedPassage
 
 
 class TicketAssessment(BaseModel):
@@ -184,3 +192,34 @@ class Review(BaseModel):
     updated_at: str
     report: Report | None = None
     events: list[ReviewEvent] = Field(default_factory=list)
+
+
+class CitationTarget(BaseModel):
+    target_type: Literal["citation", "evidence"]
+    citation_index: int = Field(ge=0, strict=True)
+    finding_index: int | None = Field(default=None, ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_finding_index(self):
+        if (self.target_type == "evidence") != (self.finding_index is not None):
+            raise ValueError("finding_index is required only for evidence.")
+        return self
+
+
+class CitationFeedbackRequest(CitationTarget):
+    helpful: StrictBool
+    expected: SpecCitation | TicketFinding
+
+    @model_validator(mode="after")
+    def validate_expected(self):
+        if self.target_type == "citation" and not isinstance(self.expected, SpecCitation):
+            raise ValueError("A citation target requires the displayed citation.")
+        if self.target_type == "evidence" and not isinstance(self.expected, TicketFinding):
+            raise ValueError("An evidence target requires the displayed finding.")
+        return self
+
+
+class CitationFeedbackSummary(CitationTarget):
+    helpful_count: int
+    not_helpful_count: int
+    my_vote: bool | None
