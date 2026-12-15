@@ -200,6 +200,7 @@ services:
     environment:
       AUTH_URL: "http://auth:8001"
       API_URL: "http://assistant:8000"
+      DISPLAY_LEGACY_POC_FEATURES: "${DISPLAY_LEGACY_POC_FEATURES:-false}"
     networks:
       - app_network
 

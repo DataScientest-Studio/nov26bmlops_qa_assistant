@@ -95,6 +95,33 @@ def open_page(page):
     return app
 
 
+@pytest.mark.parametrize(("value", "expected"), [
+    (None, ["Ticket review", "Monitoring", "History", "Chat"]),
+    ("false", ["Ticket review", "Monitoring", "History", "Chat"]),
+    ("TRUE", [
+        "Ticket review", "Code analysis", "Test generation", "Test explanation",
+        "Complete pipeline", "Monitoring", "History", "Chat",
+    ]),
+])
+def test_feature_menu_respects_legacy_flag(api, monkeypatch, value, expected):
+    if value is None:
+        monkeypatch.delenv("DISPLAY_LEGACY_POC_FEATURES", raising=False)
+    else:
+        monkeypatch.setenv("DISPLAY_LEGACY_POC_FEATURES", value)
+    app = open_page("Ticket review")
+    assert app.radio[0].options == expected
+    assert app.radio[0].value == "Ticket review"
+
+
+def test_invalid_legacy_flag_is_reported(api, monkeypatch):
+    monkeypatch.setenv("DISPLAY_LEGACY_POC_FEATURES", "invalid")
+    app = AppTest.from_file(APP_PATH, default_timeout=TIMEOUT).run()
+    app.text_input[0].set_value("alice")
+    app.text_input[1].set_value("secure-password")
+    next(item for item in app.button if item.label == "Sign in").click().run()
+    assert app.error[0].value == "DISPLAY_LEGACY_POC_FEATURES must be true or false."
+
+
 def test_review_page_shows_the_question_of_an_ambiguous_ticket(api):
     app = open_page("Ticket review")
     app.text_input[0].set_value("tx-109")
@@ -249,6 +276,14 @@ def test_monitoring_page_does_not_invent_a_cost(api):
     app = open_page("Monitoring")
 
     assert {item.label: item.value for item in app.metric}["Estimated cost"] == "unknown"
+    cards = [item for item in app.get("flex_container") if item.proto.flex_container.border]
+    assert len(cards) == 4
+    assert [item.label for item in cards[0].metric] == [
+        "Requests", "Model calls", "Tokens (in / out)", "Estimated cost"
+    ]
+    assert [card.subheader[0].value for card in cards[1:]] == [
+        "RAG retrieval", "Requests by route", "Reviews by status"
+    ]
 
 
 def test_monitoring_page_shows_retrieval_metrics(api):
@@ -275,11 +310,11 @@ def test_monitoring_page_shows_retrieval_metrics(api):
 
 
 def test_expired_token_returns_to_sign_in(api):
-    api.get.side_effect = lambda url, headers, timeout: Response({"detail": "x"}, 401)
     app = AppTest.from_file(APP_PATH, default_timeout=TIMEOUT).run()
     app.text_input[0].set_value("alice")
     app.text_input[1].set_value("secure-password")
     next(item for item in app.button if item.label == "Sign in").click().run()
+    api.get.side_effect = lambda url, headers, timeout: Response({"detail": "x"}, 401)
     app.radio[0].set_value("Monitoring").run()
 
     assert "token" not in app.session_state

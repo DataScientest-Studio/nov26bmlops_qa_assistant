@@ -313,6 +313,13 @@ make demo
 The **Ticket review** and **Monitoring** pages are available in the Streamlit
 sidebar after signing in.
 
+The legacy Code analysis, Test generation, Test explanation and Complete
+pipeline pages are hidden by default. To show them, set
+`DISPLAY_LEGACY_POC_FEATURES=true` in `.env` and recreate the Streamlit
+container (`docker compose up -d --force-recreate streamlit`). Valid values
+are `true` and `false`; for a local Streamlit process, export the variable
+in its environment.
+
 In **Ticket review**, expand a model finding's evidence to mark it helpful or
 not helpful. Standalone ticket-named specification sections are not shown as
 model findings. Each user can change their vote; the counts
