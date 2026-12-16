@@ -70,9 +70,10 @@ Use `make eval-hybrid EVAL_HYBRID_ARGS=--json` for per-case results.
 ## Abstention
 
 Raw retrieval does not refuse: TX-109..TX-111 still return passages (top scores
-0.9 to 4.0 live). TX-999 returns none. The workflow no longer excludes passages
-when a ticket names no sections, so unrelated results may reach the model.
-Abstention quality has not been measured.
+0.9 to 4.0 live). TX-999 returns none. The review workflow skips specification
+retrieval for tickets with no named sections, so those raw matches are not sent
+to the model. Relevance and abstention quality in the raw retriever remain
+unmeasured.
 
 ## Exploratory LLM review: TX-101
 

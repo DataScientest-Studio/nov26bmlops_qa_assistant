@@ -103,18 +103,33 @@ def test_ticket_without_spec_still_reviewed_for_ambiguity(setup):
     assessor = FakeAssessor([finding(
         category="ambiguity", criterion_id="AC-2-1", spec_indices=[]
     )])
-    review = run_review(setup, assessor, "TX-2")
+    digest = content_hash((setup.settings.sut_path / SPEC_SOURCE).read_text(encoding="utf-8"))
+
+    class UnrelatedRetriever:
+        def search(self, query, *, k=5, kind=None, filters=None):
+            if kind != ChunkKind.SPEC:
+                return []
+            return [Passage(chunk=Chunk(
+                key="unrelated", kind=ChunkKind.SPEC, source=SPEC_SOURCE,
+                version="1", content_hash=digest, section="1.1",
+                line=1, text="An unrelated specification passage.",
+            ))]
+
+    services = build_services(
+        setup.settings, retriever=UnrelatedRetriever(), assessor=assessor
+    )
+    review = services.reviews.request_review("TX-2", "alice")[0]
+
     assert review.status == ReviewStatus.AWAITING_CLARIFICATION
     assert len(assessor.calls) == 1
+    assert assessor.calls[0][1] == []
+    assert all(not item.retrieved_spec for item in review.report.criteria)
+    assert any("unanchored passages" in note for note in review.report.notes)
     assert review.report.ticket_assessment.findings[0].spec_evidence == []
     assert review.report.criteria[0].question
 
 
-@pytest.mark.parametrize(("ticket_id", "criterion_id"), [
-    ("TX-1", "AC-1-1"),
-    ("TX-2", "AC-2-1"),
-])
-def test_unnamed_sections_reach_model_and_can_be_cited(setup, ticket_id, criterion_id):
+def test_unnamed_sections_reach_model_and_can_be_cited(setup):
     digest = content_hash((setup.settings.sut_path / SPEC_SOURCE).read_text(encoding="utf-8"))
 
     class RankedRetriever:

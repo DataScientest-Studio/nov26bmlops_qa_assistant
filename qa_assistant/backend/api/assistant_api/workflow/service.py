@@ -156,7 +156,7 @@ class ReviewService:
             self._criterion_result(item.id, item.text)
             for item in ticket.acceptance_criteria
         ]
-        criteria = self._retrieve(criteria, notes)
+        criteria = self._retrieve(ticket, criteria, notes)
         assessment = None
         if self._assessor is not None:
             assessment = self._assess(ticket, criteria, spec_hash, notes)
@@ -216,7 +216,7 @@ class ReviewService:
                     spec.append(passage)
         if stale:
             notes.append("Stale specification passages were excluded; re-run ingestion.")
-        if not spec:
+        if not spec and ticket.spec_sections:
             notes.append("No current specification passages were retrieved; comparison is incomplete.")
         try:
             assessment = apply_assessment(self._assessor.assess(ticket, spec), ticket, spec)
@@ -243,20 +243,28 @@ class ReviewService:
         return assessment
 
     def _retrieve(
-        self, criteria: list[CriterionResult], notes: list[str]
+        self, ticket: Ticket, criteria: list[CriterionResult], notes: list[str]
     ) -> list[CriterionResult]:
         """Attach candidate passages. A retrieval failure never blocks the review."""
+        skip_spec = not ticket.spec_sections
+        if skip_spec:
+            notes.append(
+                "The ticket names no specification sections; specification retrieval "
+                "was skipped to avoid passing unanchored passages to assessment."
+            )
         if self._retriever is None:
             return criteria
         try:
-            enriched = self._retrieve_candidates(criteria)
+            enriched = self._retrieve_candidates(criteria, skip_spec=skip_spec)
         except TEIError as exc:
             logger.warning(
                 "hybrid_retrieval_failed_falling_back error_type=%s",
                 type(exc).__name__,
             )
             try:
-                enriched = self._retrieve_candidates(criteria, lexical_only=True)
+                enriched = self._retrieve_candidates(
+                    criteria, skip_spec=skip_spec, lexical_only=True
+                )
             except Exception as fallback_exc:
                 logger.warning(
                     "lexical_retrieval_fallback_failed error_type=%s",
@@ -278,13 +286,21 @@ class ReviewService:
         return enriched
 
     def _retrieve_candidates(
-        self, criteria: list[CriterionResult], *, lexical_only: bool = False
+        self,
+        criteria: list[CriterionResult],
+        *,
+        skip_spec: bool = False,
+        lexical_only: bool = False,
     ) -> list[CriterionResult]:
         enriched = []
         for item in criteria:
-            retrieved_spec = self._search(
-                item.text, ChunkKind.SPEC, k=5, lexical_only=lexical_only
-            )[:3]
+            retrieved_spec = (
+                []
+                if skip_spec
+                else self._search(
+                    item.text, ChunkKind.SPEC, k=5, lexical_only=lexical_only
+                )[:3]
+            )
             enriched.append(
                 item.model_copy(
                     update={
