@@ -70,14 +70,8 @@ jobs:
             -H "Authorization: Bearer ${API_TOKEN}" \
             "http://${TS_HOST}:${AUTH_PORT}/verify"
 
-      - name: Analyze code with Assistant API
-        env:
-          CODE_TO_ANALYZE: |
-            def add(a, b):
-                return a + b
+      - name: Get Assistant API monitoring summary
         run: |
-          jq -n --arg code "$CODE_TO_ANALYZE" --arg session_id "$TEST_USERNAME" \
-            '{code: $code, session_id: $session_id}' > payload.json
-          curl --fail-with-body -X POST -H "Content-Type: application/json" \
-            -H "Authorization: Bearer ${API_TOKEN}" --data-binary @payload.json \
-            "http://${TS_HOST}:${ASSISTANT_PORT}/analyze"
+          curl --fail-with-body \
+            -H "Authorization: Bearer ${API_TOKEN}" \
+            "http://${TS_HOST}:${ASSISTANT_PORT}/monitoring/summary"
