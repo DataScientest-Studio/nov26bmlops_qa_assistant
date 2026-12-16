@@ -56,15 +56,52 @@ def test_prices_come_only_from_configuration(env, expected):
     assert configured_prices(env) == expected
 
 
-def call_with_metadata(metrics, metadata):
+def call_with_metadata(metrics, metadata, *, proxy_cache_enabled=False):
     model = GenericFakeChatModel(
         messages=iter(
             [AIMessage(content="hello", usage_metadata=USAGE, response_metadata=metadata)]
         ),
-        callbacks=[LLMMetricsHandler(metrics, "fake", None)],
+        callbacks=[
+            LLMMetricsHandler(
+                metrics, "fake", None, proxy_cache_enabled=proxy_cache_enabled
+            )
+        ],
     )
     model.invoke("hi")
     return metrics.summary()["llm"]
+
+
+@pytest.mark.parametrize(
+    ("headers", "hits", "providers", "hit_rate", "input_tokens", "unpriced"),
+    [
+        ({"X-LiteLLM-Cache-Key": "opaque-key"}, 1, 0, 100.0, 0, 0),
+        ({}, 0, 1, 0.0, USAGE["input_tokens"], 1),
+    ],
+)
+def test_proxy_cache_responses_are_classified(
+    headers, hits, providers, hit_rate, input_tokens, unpriced
+):
+    llm = call_with_metadata(
+        Metrics(), {"headers": headers}, proxy_cache_enabled=True
+    )
+
+    assert llm["redis_cache_hits"] == hits
+    assert llm["provider_responses"] == providers
+    assert llm["cache_hit_rate"] == hit_rate
+    assert llm["input_tokens"] == input_tokens
+    assert llm["unpriced_calls"] == unpriced
+    assert llm["cost_usd"] is None
+
+
+def test_direct_provider_responses_are_not_classified_as_proxy_cache():
+    llm = call_with_metadata(
+        Metrics(),
+        {"headers": {"x-litellm-cache-key": "opaque-key"}},
+    )
+
+    assert llm["redis_cache_hits"] == 0
+    assert llm["provider_responses"] == 1
+    assert llm["cache_hit_rate"] is None
 
 
 def test_proxy_fallback_is_counted():

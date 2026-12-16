@@ -13,14 +13,21 @@ def monitoring_page():
 
     requests_, llm = summary["requests"], summary["llm"]
     with st.container(border=True):
-        columns = st.columns(4)
+        columns = st.columns(6)
         columns[0].metric("Requests", requests_["total"])
-        columns[1].metric("Model calls", llm["calls"])
-        columns[2].metric(
+        columns[1].metric("LLM requests", llm["calls"])
+        columns[2].metric("Redis cache hits", llm.get("redis_cache_hits", 0))
+        columns[3].metric("Provider responses", llm.get("provider_responses", 0))
+        cost = llm["cost_usd"]
+        columns[5].metric("Estimated cost", "unknown" if cost is None else f"${cost:.4f}")
+        columns[4].metric(
             "Tokens (in / out)", f"{llm['input_tokens']} / {llm['output_tokens']}"
         )
-        cost = llm["cost_usd"]
-        columns[3].metric("Estimated cost", "unknown" if cost is None else f"${cost:.4f}")
+        if llm.get("cache_hit_rate") is not None:
+            st.caption(
+                f"LiteLLM Redis cache hit rate: {llm['cache_hit_rate']}% "
+                "of successful proxy responses."
+            )
         if llm["unpriced_calls"]:
             st.caption(
                 f"{llm['unpriced_calls']} model calls have no cost estimate. Set "

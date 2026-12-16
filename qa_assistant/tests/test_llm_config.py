@@ -71,6 +71,8 @@ def test_get_llm_records_callback_metrics(monkeypatch, use_proxy):
     assert summary["input_tokens"] == 10
     assert summary["output_tokens"] == 5
     assert summary["cost_usd"] == 0.00004
+    assert summary["provider_responses"] == 1
+    assert summary["cache_hit_rate"] == (0.0 if use_proxy else None)
     assert test_metrics.registry.get_sample_value(
         "qa_llm_calls_total", {"model": model_name, "outcome": "success"}
     ) == 1

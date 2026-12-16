@@ -526,7 +526,11 @@ Prometheus scrapes the assistant at `/metrics`, which is unauthenticated and
 contains aggregate counts. HTTP request metrics and completed review outcomes
 are recorded, as are LLM calls and available token usage. Set both
 `LLM_INPUT_COST_PER_MTOK` and `LLM_OUTPUT_COST_PER_MTOK` to estimate model
-costs. The authentication service is not currently monitored.
+costs. The Monitoring page separates LLM requests, Redis cache hits and
+provider responses. Its cache hit rate covers successful LiteLLM proxy
+responses only; direct-provider responses are not part of that rate. Token and
+cost totals exclude Redis cache hits, since those do not make a new provider
+call. The authentication service is not currently monitored.
 RAG retrieval metrics track individual searches by kind and outcome
 (`success`, `empty`, `error`), search latency and the number of returned
 passages. The Monitoring page shows process totals and a per-kind breakdown.

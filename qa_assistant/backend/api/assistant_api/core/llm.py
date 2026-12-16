@@ -12,7 +12,12 @@ from backend.api.assistant_api.observability.metrics import metrics
 def get_llm(settings: Settings | None = None):
     settings = settings or Settings.from_env()
     if settings.proxy_url is not None and settings.proxy_key is not None:
-        handler = LLMMetricsHandler(metrics, settings.litellm_model, configured_prices())
+        handler = LLMMetricsHandler(
+            metrics,
+            settings.litellm_model,
+            configured_prices(),
+            proxy_cache_enabled=True,
+        )
         return ChatOpenAI(
             model=settings.litellm_model,
             base_url=f"{settings.proxy_url}/v1",

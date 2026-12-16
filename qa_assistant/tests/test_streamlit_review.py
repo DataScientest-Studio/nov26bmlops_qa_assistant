@@ -57,6 +57,9 @@ SUMMARY = {
         "average_ms": 12.0,
         "cost_usd": None,
         "unpriced_calls": 1,
+        "redis_cache_hits": 2,
+        "provider_responses": 2,
+        "cache_hit_rate": 50.0,
     },
     "reviews": {},
 }
@@ -281,8 +284,10 @@ def test_monitoring_page_does_not_invent_a_cost(api):
     cards = [item for item in app.get("flex_container") if item.proto.flex_container.border]
     assert len(cards) == 4
     assert [item.label for item in cards[0].metric] == [
-        "Requests", "Model calls", "Tokens (in / out)", "Estimated cost"
+        "Requests", "LLM requests", "Redis cache hits", "Provider responses",
+        "Tokens (in / out)", "Estimated cost"
     ]
+    assert any("LiteLLM Redis cache hit rate: 50.0%" in item.value for item in app.caption)
     assert [card.subheader[0].value for card in cards[1:]] == [
         "RAG retrieval", "Requests by route", "Reviews by status"
     ]

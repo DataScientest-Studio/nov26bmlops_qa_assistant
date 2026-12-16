@@ -70,6 +70,12 @@ class Metrics:
             ["model"],
             registry=self.registry,
         )
+        self.llm_response_sources = Counter(
+            "qa_llm_response_sources",
+            "Successful LLM responses served by Redis cache or a model provider",
+            ["source"],
+            registry=self.registry,
+        )
         self.reviews = Counter(
             "qa_reviews", "Reviews processed", ["status"], registry=self.registry
         )
@@ -120,7 +126,17 @@ class Metrics:
         )
         calls = total("qa_llm_calls_total")
         unpriced = total("qa_llm_unpriced_calls_total")
-        priced = total("qa_llm_calls_total", outcome="success") - unpriced
+        cache_hits = total("qa_llm_response_sources_total", source="redis_cache")
+        proxy_provider_responses = total(
+            "qa_llm_response_sources_total", source="llm_provider"
+        )
+        provider_responses = proxy_provider_responses + total(
+            "qa_llm_response_sources_total", source="direct_provider"
+        )
+        cache_responses = cache_hits + proxy_provider_responses
+        priced = (
+            total("qa_llm_calls_total", outcome="success") - unpriced - cache_hits
+        )
         kinds = sorted({s.labels["kind"] for s in samples["qa_rag_searches_total"]})
         return {
             "since": self.started_at,
@@ -162,6 +178,13 @@ class Metrics:
                 ),
                 "unpriced_calls": int(unpriced),
                 "fallbacks": int(total("qa_llm_fallbacks_total")),
+                "redis_cache_hits": int(cache_hits),
+                "provider_responses": int(provider_responses),
+                "cache_hit_rate": (
+                    round(100 * cache_hits / cache_responses, 1)
+                    if cache_responses
+                    else None
+                ),
             },
             "reviews": {
                 s.labels["status"]: int(s.value) for s in samples["qa_reviews_total"]
