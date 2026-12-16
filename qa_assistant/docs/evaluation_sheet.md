@@ -28,7 +28,12 @@ Numbers not measured yet are `pending`.
 The k=3 character count is per criterion over raw retrieval results, not the
 actual LLM payload: the workflow selects, validates, truncates and deduplicates passages
 across criteria. The whole-spec row is a theoretical retrieval baseline, not
-an LLM quality measurement.
+an LLM quality measurement. Supplying the entire specification makes its
+recall of labelled sections 1.000 by construction; it is not a retrieval-quality
+comparison. With 10 spec chunks, k=5 returns half the corpus (about 3,800 of
+7,655 characters), so recall@5 says little about retrieval concision or
+relevance. Recall@1 and MRR are more informative about whether relevant
+sections rank near the top.
 
 Missing at k=5: AC-101-5 (live and simulated), AC-101-4 (simulated only).
 
