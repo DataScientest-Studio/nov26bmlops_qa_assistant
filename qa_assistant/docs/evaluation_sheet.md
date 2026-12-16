@@ -98,7 +98,8 @@ model and live retrieval. Retrieved context used 1,534 characters, 918 input
 tokens and 544 output tokens (35.26 s); full spec used 7,655 characters,
 2,673 input tokens and 549 output tokens (32.49 s). Both responses again failed
 citation validation. These are single-run observations, not quality scores or
-a reliable latency comparison.
+a reliable latency comparison. The configured default model (`groq-gpt-oss`)
+has not been evaluated; the model-assisted review experiments below use Qwen.
 
 After removing the section-name filter, a live Meilisearch context capture for
 TX-101 included sections 5.1, 5.2, 2, 4 and 5.4. Section 2 reached the
