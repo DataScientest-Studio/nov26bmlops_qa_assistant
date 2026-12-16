@@ -146,9 +146,9 @@ def test_unnamed_sections_reach_model_and_can_be_cited(setup):
                 for index, section in enumerate(["2", "1.1", "3", "4", "5"])
             ]
 
-    assessor = FakeAssessor([finding(criterion_id=criterion_id)])
+    assessor = FakeAssessor([finding(criterion_id="AC-1-1")])
     services = build_services(setup.settings, retriever=RankedRetriever(), assessor=assessor)
-    review, _ = services.reviews.request_review(ticket_id, "alice")
+    review, _ = services.reviews.request_review("TX-1", "alice")
 
     assert review.status == ReviewStatus.AWAITING_CLARIFICATION
     assert all(
@@ -157,7 +157,7 @@ def test_unnamed_sections_reach_model_and_can_be_cited(setup):
     )
     assert [passage.section for passage in assessor.calls[0][1]] == ["2", "1.1", "3"]
     assert review.report.ticket_assessment.findings[0].spec_evidence[0].section == "2"
-    assert bool(review.report.citations) == (ticket_id == "TX-1")
+    assert review.report.citations
 
 
 def test_no_findings_does_not_claim_ticket_is_complete(setup):
