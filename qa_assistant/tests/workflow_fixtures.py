@@ -22,10 +22,10 @@ Nothing.
 """
 
 TICKETS = (
-    "ticket_id,title,story,acceptance_criteria,module,priority,status\n"
+    "ticket_id,title,story,acceptance_criteria,module,priority,status,spec_sections\n"
     'TX-1,Limits,Story,"AC-1-1: A basket of 5 items is accepted. | '
-    'AC-1-2: A basket of 6 items is refused.",shop,high,ready_for_test\n'
-    'TX-2,Speed,Story,"AC-2-1: The shop is fast enough.",shop,low,ready_for_test\n'
+    'AC-1-2: A basket of 6 items is refused.",shop,high,ready_for_test,§1.1\n'
+    'TX-2,Speed,Story,"AC-2-1: The shop is fast enough.",shop,low,ready_for_test,\n'
 )
 
 STORIES = """# User stories

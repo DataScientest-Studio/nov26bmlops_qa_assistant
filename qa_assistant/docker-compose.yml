@@ -1,10 +1,12 @@
 services:
   meilisearch:
+    profiles:
+      - rag
     image: getmeili/meilisearch:v1.16
     ports:
-      - "7700:7700"
+      - "127.0.0.1:7700:7700"
     environment:
-      MEILI_MASTER_KEY: "${MEILI_KEY:-qa-assistant-meili-key-1234567890}"
+      MEILI_MASTER_KEY: "${MEILI_KEY:?Set MEILI_KEY in .env (see .env.example)}"
     volumes:
       - meili_data:/meili_data
     networks:
@@ -17,13 +19,15 @@ services:
       retries: 12
 
   meili-init:
+    profiles:
+      - rag
     image: curlimages/curl:8.4.0
     depends_on:
       meilisearch:
         condition: service_healthy
     environment:
       MEILI_URL: "http://meilisearch:7700"
-      MEILI_KEY: "${MEILI_KEY:-qa-assistant-meili-key-1234567890}"
+      MEILI_KEY: "${MEILI_KEY:?Set MEILI_KEY in .env (see .env.example)}"
       EMBED_DIM: "${EMBED_DIM:-384}"
       MEILI_INDEX: "${MEILI_INDEX:-qa_rag}"
     volumes:
@@ -34,8 +38,10 @@ services:
     restart: "no"
 
   tei-embeddings:
-    image: ghcr.io/huggingface/text-embeddings-inference:cpu-latest
-    platform: linux/amd64
+    profiles:
+      - rag
+    # x86_64 default; on Apple Silicon / aarch64 set TEI_IMAGE to the cpu-arm64 tag.
+    image: "${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cpu-1.10}"
     environment:
       HF_HUB_ENABLE_HF_TRANSFER: "1"
       HUGGINGFACE_HUB_CACHE: "/data"
@@ -52,6 +58,46 @@ services:
       timeout: 5s
       retries: 12
       start_period: 60s
+
+  local-llm:
+    profiles:
+      - local-llm
+    image: ghcr.io/ggml-org/llama.cpp:server-b13326
+    command:
+      - --hf-repo
+      - lmstudio-community/Qwen3.5-4B-GGUF:Q4_K_M
+      - --hf-file
+      - Qwen3.5-4B-Q4_K_M.gguf
+      - --no-mmproj
+      - --alias
+      - qwen3.5-4b-q4
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --ctx-size
+      - "8192"
+      - --parallel
+      - "1"
+      - --threads
+      - "6"
+      - --n-gpu-layers
+      - "0"
+      - --cache-ram
+      - "0"
+      - --reasoning
+      - "off"
+      - --no-webui
+    volumes:
+      - local_llm_cache:/root/.cache/huggingface
+    networks:
+      - app_network
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10m
 
   redis:
     image: redis:7-alpine
@@ -70,19 +116,20 @@ services:
   litellm:
     image: ghcr.io/berriai/litellm:v1.104.0
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
     environment:
-      LITELLM_MASTER_KEY: "${PROXY_KEY:-qa-assistant-proxy-key-1234567890}"
+      LITELLM_MASTER_KEY: "${PROXY_KEY:?Set PROXY_KEY in .env (see .env.example)}"
       GROQ_API_KEY: "${GROQ_API_KEY}"
       LANGSMITH_API_KEY: "${LANGSMITH_API_KEY:-}"
       LANGSMITH_PROJECT: "${LANGSMITH_PROJECT:-ragops}"
       LANGSMITH_BASE_URL: "${LANGSMITH_BASE_URL:-https://api.smith.langchain.com}"
+      LANGSMITH_TRACING: "${LANGSMITH_TRACING:-false}"
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
-    command: ["--config", "/app/config.yaml"]
+      - ./scripts/litellm_entrypoint.py:/app/litellm_entrypoint.py:ro
+    entrypoint: ["python", "/app/litellm_entrypoint.py"]
+    command: ["--port", "4000"]
     depends_on:
-      tei-embeddings:
-        condition: service_healthy
       redis:
         condition: service_healthy
     networks:
@@ -136,11 +183,7 @@ services:
     depends_on:
       auth:
         condition: service_healthy
-      meili-init:
-        condition: service_completed_successfully
       litellm:
-        condition: service_healthy
-      tei-embeddings:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -156,11 +199,18 @@ services:
       CATALOGUE_PATH: "/catalogue"
       SUT_REVISION: "${SUT_REVISION:-}"
       MAINTAINERS: "${MAINTAINERS:-}"
+      RAG_ENABLED: "${RAG_ENABLED:-false}"
+      RAG_HYBRID_ENABLED: "${RAG_HYBRID_ENABLED:-false}"
+      LLM_REVIEW_ENABLED: "${LLM_REVIEW_ENABLED:-false}"
+      LANGSMITH_TRACING: "${LANGSMITH_TRACING:-false}"
+      LANGSMITH_TRACING_V2: "${LANGSMITH_TRACING:-false}"
+      LANGCHAIN_TRACING_V2: "${LANGSMITH_TRACING:-false}"
+      TEI_URL: "http://tei-embeddings:80"
       MEILI_URL: "http://meilisearch:7700"
-      MEILI_KEY: "${MEILI_KEY:-qa-assistant-meili-key-1234567890}"
+      MEILI_KEY: "${MEILI_KEY:?Set MEILI_KEY in .env (see .env.example)}"
       MEILI_INDEX: "${MEILI_INDEX:-qa_rag}"
       PROXY_URL: "http://litellm:4000"
-      PROXY_KEY: "${PROXY_KEY:-qa-assistant-proxy-key-1234567890}"
+      PROXY_KEY: "${PROXY_KEY:?Set PROXY_KEY in .env (see .env.example)}"
       REDIS_URL: "redis://redis:6379"
       EMBEDDING_MODEL_NAME: "${EMBEDDING_MODEL_NAME:-local-embeddings}"
       EMBED_DIM: "${EMBED_DIM:-384}"
@@ -198,6 +248,8 @@ services:
     environment:
       AUTH_URL: "http://auth:8001"
       API_URL: "http://assistant:8000"
+      DISPLAY_LEGACY_POC_FEATURES: "${DISPLAY_LEGACY_POC_FEATURES:-false}"
+      LITELLM_MODEL: "${LITELLM_MODEL:-groq-gpt-oss}"
     networks:
       - app_network
 
@@ -242,4 +294,5 @@ volumes:
   meili_data:
   redis_data:
   tei_model_cache:
+  local_llm_cache:
   prometheus_data:

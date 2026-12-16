@@ -29,5 +29,5 @@ async def analyze_code(
         return analysis["structured_response"]
     except Exception as e:
         log_operation_failure("analyze", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Internal server error") from e
 

@@ -56,6 +56,15 @@ class LLMMetricsHandler(BaseCallbackHandler):
     def on_llm_end(self, response: LLMResult, *, run_id: UUID, **kwargs) -> None:
         elapsed = self._finish(run_id, "success")
         usage = self._usage(response)
+        served_model, fallbacks = self._served(response)
+        if fallbacks:
+            self._metrics.llm_fallbacks.labels(self._model).inc()
+            logger.warning(
+                "llm_fallback model=%s served_model=%s fallbacks=%s",
+                self._model,
+                served_model or "unknown",
+                fallbacks,
+            )
         cost = None
         if usage:
             for direction in ("input", "output"):
@@ -71,9 +80,10 @@ class LLMMetricsHandler(BaseCallbackHandler):
         else:
             self._metrics.llm_unpriced.labels(self._model).inc()
         logger.info(
-            "llm_call model=%s outcome=success seconds=%.3f input_tokens=%s "
-            "output_tokens=%s cost_usd=%s",
+            "llm_call model=%s served_model=%s outcome=success seconds=%.3f "
+            "input_tokens=%s output_tokens=%s cost_usd=%s",
             self._model,
+            served_model or "unknown",
             elapsed,
             usage["input_tokens"] if usage else "unknown",
             usage["output_tokens"] if usage else "unknown",
@@ -95,6 +105,28 @@ class LLMMetricsHandler(BaseCallbackHandler):
         self._metrics.llm_calls.labels(self._model, outcome).inc()
         self._metrics.llm_duration.labels(self._model).observe(elapsed)
         return elapsed
+
+    @staticmethod
+    def _served(response: LLMResult) -> tuple[str | None, int]:
+        """Model that actually answered and how many proxy fallbacks it took.
+
+        The proxy reports fallbacks in the x-litellm-attempted-fallbacks header;
+        without that header (direct provider calls) the count is zero.
+        """
+        for generations in response.generations:
+            for generation in generations:
+                message = getattr(generation, "message", None)
+                metadata = getattr(message, "response_metadata", None) or {}
+                headers = {
+                    str(key).lower(): value
+                    for key, value in (metadata.get("headers") or {}).items()
+                }
+                try:
+                    fallbacks = max(int(headers.get("x-litellm-attempted-fallbacks", 0)), 0)
+                except (TypeError, ValueError):
+                    fallbacks = 0
+                return metadata.get("model_name"), fallbacks
+        return None, 0
 
     @staticmethod
     def _usage(response: LLMResult) -> dict | None:

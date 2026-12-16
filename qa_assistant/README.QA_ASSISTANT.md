@@ -125,7 +125,9 @@ the template inside `qa_assistant/` for the assistant.
    LANGSMITH_TRACING=false
    ```
 
-   Remove or comment out the unused placeholder lines from `.env.example`.
+   `PROXY_KEY` and `MEILI_KEY` have no built-in default: Compose refuses to
+   start until both are set. Use long random values
+   (`openssl rand -hex 24`).
    `CHAT_MODEL` is used for direct provider calls outside Docker. Inside
    Docker Compose, `LITELLM_MODEL` selects a model name from LiteLLM's
    `litellm/config.yaml`.
@@ -139,10 +141,7 @@ the template inside `qa_assistant/` for the assistant.
    Compose overrides these paths with `/sut`, `/catalogue`, and
    `/data/workflow.sqlite3`. Set `SUT_REVISION` optionally and `MAINTAINERS`
    to comma-separated usernames.
-   `CHAT_MODEL` is optional and defaults to the value shown above. To enable
-   LangSmith tracing, set `LANGSMITH_TRACING=true` and configure
-   `LANGSMITH_API_KEY` and, if needed, `LANGSMITH_ENDPOINT` and
-   `LANGSMITH_PROJECT`.
+   `CHAT_MODEL` is optional and defaults to the value shown above.
 
    For an optional **development-only** account, set both `DEV_AUTH_USERNAME`
    and `DEV_AUTH_PASSWORD`. The username must contain 3–20 characters and the
@@ -151,8 +150,22 @@ the template inside `qa_assistant/` for the assistant.
    or delete an existing account.
 
    `.env` is ignored by Git. Never commit API keys, passwords, or tokens.
-   Enabling LangSmith tracing can also send application inputs and outputs to
-   LangSmith; consider their sensitivity before enabling it.
+   Tracing is disabled by default in `.env.example` and when the variable is unset.
+   `LANGSMITH_TRACING=true` enables both LangChain tracing and LiteLLM's
+   LangSmith success/failure callbacks. With credentials configured, these can
+   send prompts and responses (ticket text, specification passages and test
+   code) to LangSmith; consider their sensitivity. Set `LANGSMITH_TRACING=false`
+   to disable both. Compose also aligns the legacy tracing flags with this
+   setting. Recreate both services after changing the flag:
+   `docker compose up -d --no-deps litellm assistant`. Unset defaults to false.
+
+   LiteLLM's `detect_prompt_injection` callback applies a local, heuristic
+   check to supported requests. It can miss attacks or reject legitimate text,
+   so it is not a complete security boundary. Its rejection logs may contain
+   the checked input. Changes to `litellm/config.yaml` require a LiteLLM restart.
+
+   LiteLLM (`4000`) and Meilisearch (`7700`) are published on `127.0.0.1` only.
+   Do not change this to a public interface without authentication in front.
 
 3. Build and start the services:
 
@@ -240,21 +253,75 @@ and listing existing tests without running them. The tracker is simulated:
 tickets come from `docs/data/`, not GitHub. An optional `issue_number` is
 recorded, but does not fetch a GitHub issue.
 
-This is early processing, not a RAG assessment: it does not call a model,
-assess coverage, or generate or run tests. Every criterion is currently
-reported as `uncertain`. Ambiguity detection uses a short phrase list; an
+`tickets.csv` includes a `spec_sections` column with references such as
+`§5.1 | §5.2`; an empty value means no section is specified. The workflow
+reads these references from the CSV.
+
+By default this is early processing: it does not call a model or assess
+coverage. Set `RAG_ENABLED=true` and `LLM_REVIEW_ENABLED=true` in `.env`,
+run `make rag-up` and `make ingest`, then rebuild and restart the assistant
+and UI (`docker compose up -d --build assistant streamlit`) to enable
+model-assisted review.
+The model reviews the ticket title, story and acceptance criteria against retrieved
+specification excerpts. It reports possible ambiguity, missing information and
+contradictions as findings with clarification questions; cited spec passages
+are shown with their provenance. Test code is not sent to the model, and no
+test cases or coverage judgments are generated. LangSmith callbacks may also
+receive the model inputs. Findings are drafts for human review; no findings
+does not prove a ticket is correct or complete, especially when specification
+context is missing. Model errors block the review. Re-run `make ingest` after
+source changes. Rule-based ambiguity detection uses a short phrase list; an
 unflagged criterion is not necessarily clear.
 
-| Resulting status | Meaning |
-| --- | --- |
-| `awaiting_assessment` | Inputs are prepared; test assertions have not been assessed. |
-| `awaiting_clarification` | At least one criterion needs clarification. |
-| `blocked` | The ticket is unknown, a required source is unavailable, or processing failed. |
+For an exploratory local-model comparison of the actual live retrieval context
+and the complete specification, start Meilisearch and ingest the current data,
+start an OpenAI-compatible local server with `qwen3-14b-mlx`, and run
+`make eval-review`. The command calls the local server directly, disables
+LangSmith tracing, and defaults to TX-101. The JSON includes findings, citation
+validation errors, character counts, timing and token usage when provided by
+the server. The full spec is sent as one passage. Findings require human
+assessment; the command does not compute review quality scores. It exits
+nonzero if either assessment has invalid citations. To select a different
+ticket or local model, use for example
+`make eval-review EVAL_REVIEW_ARGS="--ticket TX-109 --model qwen3-14b-mlx"`.
+
+### Experimental Docker local model
+
+The optional `local-llm` profile serves Qwen3.5-4B Q4_K_M with llama.cpp on CPU.
+Start it with `make local-llm-up`; the first start downloads approximately
+2.7 GB of weights into a persistent Docker volume. Check readiness with
+`docker compose ps local-llm`. The server is not published to the host and has
+no API authentication: only trusted containers should join the application
+network. It uses one inference slot, 8,192 context tokens, six CPU threads and
+thinking disabled. On Docker Desktop for macOS, inference does not use Metal.
+
+To try the model in the UI, set `LITELLM_MODEL=local-review` in `.env`, enable
+the review prerequisites (`RAG_ENABLED=true`, `LLM_REVIEW_ENABLED=true`, a
+running RAG stack and current ingestion), then recreate LiteLLM and the
+assistant and UI with `docker compose up -d --build --no-deps litellm assistant streamlit`. This model
+selection also affects the assistant's other LLM features. The default remains
+`groq-gpt-oss`. Set `LANGSMITH_TRACING=false` before recreating the services
+if inputs and outputs must not be sent to LangSmith. The UI allows up to 600
+seconds for assistant POST requests when `local-review` is selected; other
+models retain the normal 120-second timeout.
+
+For an exploratory comparison without switching the UI's model, run
+`make eval-local-llm` after starting the local model and RAG services. It runs
+in a temporary assistant container with tracing disabled, calls the model
+server directly, and uses an isolated review database. Pass a different dev
+ticket using `EVAL_REVIEW_ARGS="--ticket TX-109"`. It does not evaluate
+human-judged answer quality or use the held-out reference set.
+
+| Resulting status         | Meaning                                                                        |
+| ------------------------ | ------------------------------------------------------------------------------ |
+| `awaiting_assessment`    | Inputs are prepared or a model draft is ready; human assessment is required.   |
+| `awaiting_clarification` | A rule or model finding needs human clarification.                              |
+| `blocked`                | The ticket is unknown, a required source is unavailable, or processing failed. |
 
 For repeated review requests, an `Idempotency-Key` returns the same review for
 the same user and request. The workflow reads the specification, `../tests`,
-and the catalogue's `tabular_data/` and `source_documents/` folders through an
-allowlisted reader. Held-out evaluation data is not mounted into the container.
+and the ticket catalogue through an allowlisted reader. Held-out evaluation
+data is not mounted into the container.
 
 To run a local simulated review of TX-101, TX-109 and TX-999 without a server
 or model call:
@@ -265,6 +332,36 @@ make demo
 
 The **Ticket review** and **Monitoring** pages are available in the Streamlit
 sidebar after signing in.
+
+The legacy Code analysis, Test generation, Test explanation and Complete
+pipeline pages are hidden by default. To show them, set
+`DISPLAY_LEGACY_POC_FEATURES=true` in `.env` and recreate the Streamlit
+container (`docker compose up -d --force-recreate streamlit`). Valid values
+are `true` and `false`; for a local Streamlit process, export the variable
+in its environment. Their endpoints remain available and are grouped under
+**Legacy POC Features** in the assistant API documentation regardless of this flag.
+
+In **Ticket review**, expand a model finding's evidence to mark it helpful or
+not helpful. Standalone ticket-named specification sections are not shown as
+model findings. Each user can change their vote; the counts
+and their selection are saved in SQLite. Reopen a review from **Recent reviews**
+(up to 50). Repeated evidence in different findings is rated separately.
+These votes are human feedback, not an automatic relevance score. Evidence is
+retrieved from Meilisearch using the model-selected indices and recorded chunk
+identities. The returned excerpt is checked against what the model saw; missing
+or changed chunks and an unavailable index produce an error, not a stored-text
+fallback. Reviews created before source indices were saved cannot use this
+lookup.
+
+The authenticated `GET /reviews/{review_id}/feedback` returns counts and the
+current user's vote for each rated source. To submit a vote, `POST` to the same
+path with `target_type` (`citation` or `evidence`), zero-based
+`citation_index`, `finding_index` (null for a citation), `helpful` (boolean),
+and `expected`: the displayed object from `report.citations` for a citation,
+or the complete object from `report.ticket_assessment.findings` for evidence.
+If the displayed object has changed, the API returns 409; reload the review
+before voting. Votes for an earlier source or finding are not counted against
+its replacement.
 
 ## Documents
 
@@ -284,7 +381,8 @@ reviews rather than automatically restoring it.
 | ------------------- | ----------------------------------------------------------------------------------- |
 | `make help`         | Show available commands.                                                            |
 | `make build`        | Build service images.                                                               |
-| `make up`           | Start services and display their local URLs.                                         |
+| `make up`           | Start services and display their local URLs.                                        |
+| `make rag-up`       | Start Meilisearch, its index setup and the TEI embedding server (`rag` profile).    |
 | `make down`         | Stop and remove the Compose containers and network; retain volumes.                 |
 | `make rebuild`      | Stop, rebuild, and start the services, then display their local URLs.               |
 | `make logs`         | Follow service logs.                                                                |
@@ -301,6 +399,123 @@ them running.
 this does not verify that every model request will succeed. TEI and Redis are
 available only within the Docker network.
 
+### Optional retrieval stack (`rag` profile)
+
+`make up` starts only what the assistant needs today: auth, assistant,
+Streamlit, LiteLLM and Redis. Meilisearch, its index setup and the TEI
+embedding server are in the `rag` profile and start with `make rag-up` (the first
+start downloads the embedding model). The assistant does not wait for them; the
+embedding route of LiteLLM works only while TEI is running.
+
+The default TEI image is the pinned x86_64 CPU build. On Apple Silicon or other
+aarch64 hosts, set `TEI_IMAGE` in `.env` to the arm64 tag shown in
+`.env.example` rather than running the x86_64 image under emulation. The arm64
+tag comes from the upstream image table and has not been pulled in this
+repository's CI.
+
+### Retrieval: ingestion and search
+
+By default, retrieval is lexical: Meilisearch matches exact words, one search per query term,
+and a chunk's score adds the weights of the terms it contains (rare terms weigh
+more), so one word missing from the index does not hide the results. Embeddings
+are not stored in Meilisearch; each document opts out of the index's
+user-provided embedder (`_vectors: null`). Start the stack and fill the index:
+
+```bash
+make rag-up    # Meilisearch, index setup, TEI
+make ingest    # run on the host against http://localhost:7700
+```
+
+`make ingest` is safe to repeat: chunk ids are built from the source and its
+version, so unchanged content is written again as the same documents.
+Set `MEILI_URL_HOST` if Meilisearch is published elsewhere. It prints a JSON
+summary (counts, notes and errors only, never document text) and exits non-zero
+when a source could not be read.
+
+| Source | Chunk | Version |
+| --- | --- | --- |
+| `docs/FUNCTIONAL_SPEC.md` | one per numbered section, its own text only | revision number from the document store |
+| `tickets.csv` | one per ticket and one per criterion, wording unchanged | hash of the file |
+| `tests/*.py` | one per test, fixture and helper, decorators included | hash of the file; the checkout commit is stored as `sha` |
+
+Rules the ingestion follows:
+
+- It reads only through the source allowlist (`build_reader` in
+  `workflow/factory.py`). It never walks `docs/data`, and a held-out file or an
+  `REF-` identifier in a chunk stops the run (`HeldOutDocument`).
+- An edited source adds new chunks and flags the older ones as not current;
+  a deleted document or a removed test file is flagged as deleted. Search
+  returns only current, not deleted chunks.
+- The spec sections named by a ticket (the `spec_sections` column of
+  `tickets.csv`) are stored for display but are not searchable, so a retrieval
+  evaluation cannot rank on them. `user_stories.md` is not read by the
+  ingestion.
+
+To attach candidate passages to review reports, set `RAG_ENABLED=true` in `.env`
+(this requires `MEILI_URL` and `MEILI_KEY`) and recreate the assistant. Each
+criterion then lists up to three specification passages and three test
+candidates with their source, version, `sha` and lines. They are retrieved using
+the criterion wording and are **candidates, not evidence**: coverage
+is still reported as `uncertain` until the assertions are inspected. If the
+search service is unreachable, the review continues and a note says so.
+Search results are not restricted to the sections named by the ticket: a
+referenced section can itself refer to another section. Tickets naming no
+sections can therefore also receive passages, which may be irrelevant.
+
+#### Experimental TEI hybrid retrieval
+
+Compare both methods against the same live index and dev tickets, without
+changing the index or running an LLM:
+
+```bash
+make rag-up
+make ingest
+make eval-hybrid
+make eval-hybrid EVAL_HYBRID_ARGS=--json  # includes missed and no-reference cases
+```
+
+The evaluation uses a temporary assistant container with the current local code.
+It requires the assistant image, Meilisearch and TEI; it fails if the live spec
+index differs from the current file. The held-out reference set is not used.
+
+To opt into hybrid spec retrieval in the workflow, set `RAG_ENABLED=true` and
+`RAG_HYBRID_ENABLED=true` in `.env`, then rebuild and recreate the assistant
+(`docker compose up -d --build assistant`). The default for the hybrid flag is
+`false`; test retrieval stays lexical. Compose supplies the internal `TEI_URL`;
+outside Compose, configure that URL and `EMBED_DIM` (384 for the bundled model).
+
+Hybrid retrieval combines the lexical top five and TEI cosine top five using
+equal-weight reciprocal rank fusion (k=60). It calls local TEI directly, not
+LiteLLM, using the BGE query prefix and truncating inputs to the model's token
+limit. Current spec embeddings are cached in memory per assistant process;
+changed chunks and changes in TEI's reported model identity invalidate the
+cache. This assumes TEI reports a changed identity when its model changes.
+An unavailable TEI does not silently fall back to lexical: as with other
+retrieval failures, the review records a retrieval-unavailable note and attaches
+no passages. Dense retrieval has no relevance threshold and may return
+irrelevant passages for unrelated queries.
+
+The index tests also run against a real Meilisearch when
+`MEILI_TEST_URL` and `MEILI_TEST_KEY` point to a disposable instance; otherwise
+those cases are skipped. Retrieval measurements and their limitations are in
+[`docs/evaluation_sheet.md`](docs/evaluation_sheet.md).
+
+The RAG retrieval evaluation workflow runs on pull requests, every Monday at
+03:17 UTC, and through GitHub Actions' manual trigger. It ingests into a fresh
+Meilisearch service and runs `make eval-live`; results appear in the job summary
+and as an artifact retained for 30 days. Scheduled and manual runs require the
+workflow to be present on the default branch. The job reports measurements but
+does not enforce a recall or MRR threshold or evaluate LLM review quality.
+
+### Model fallback
+
+`router_settings.fallbacks` in `litellm/config.yaml` retries `groq-gpt-oss` on
+`groq-gpt-oss-120b`. The proxy reports this in the
+`x-litellm-attempted-fallbacks` response header; the assistant counts it in the
+`qa_llm_fallbacks` metric (also shown as `fallbacks` in the monitoring summary)
+and logs `served_model`. Token counts and cost are still labelled with the
+requested model name.
+
 ### Optional monitoring
 
 Start the application with `make up`, then start Prometheus with
@@ -312,32 +527,40 @@ contains aggregate counts. HTTP request metrics and completed review outcomes
 are recorded, as are LLM calls and available token usage. Set both
 `LLM_INPUT_COST_PER_MTOK` and `LLM_OUTPUT_COST_PER_MTOK` to estimate model
 costs. The authentication service is not currently monitored.
+RAG retrieval metrics track individual searches by kind and outcome
+(`success`, `empty`, `error`), search latency and the number of returned
+passages. The Monitoring page shows process totals and a per-kind breakdown.
+Counts are before the review workflow selects, validates or truncates passages; they do
+not measure retrieval relevance or LLM context size. Ingestion and standalone
+evaluation commands run separately and are not included in the API's totals.
 API counters reset when the assistant process restarts; Prometheus retains
 scraped history in its volume.
 
 ## Services and endpoints
 
-| Service   | Port | Method and path       | Purpose                                                       |
-| --------- | ---- | --------------------- | ------------------------------------------------------------- |
-| Streamlit | 8501 | `GET /`               | Web interface.                                                |
-| Auth      | 8001 | `POST /signup`        | Register with `username`, `password`, and `password_confirm`. |
-| Auth      | 8001 | `POST /login`         | Authenticate and obtain a bearer token.                       |
-| Auth      | 8001 | `GET /verify`         | Verify a bearer token.                                        |
-| Assistant | 8000 | `POST /analyze`       | Analyze `code`.                                               |
-| Assistant | 8000 | `POST /generate_test` | Generate a test for `function`.                               |
-| Assistant | 8000 | `POST /explain_test`  | Explain a pytest `test`.                                      |
-| Assistant | 8000 | `POST /full_pipeline` | Analyze `code` and, if optimal, generate and explain tests.   |
-| Assistant | 8000 | `POST /chat`          | Chat using `message` and a user-specific thread.              |
-| Assistant | 8000 | `POST /history`       | Retrieve a user's history by type.                            |
-| Assistant | 8000 | `GET /tickets`        | List catalogue tickets.                                       |
-| Assistant | 8000 | `GET, POST /reviews`  | List or request reviews.                                      |
-| Assistant | 8000 | `GET /reviews/{review_id}` | Retrieve a review.                                       |
-| Assistant | 8000 | `GET, POST /documents` | List or add documents.                                       |
-| Assistant | 8000 | `PUT, DELETE /documents/{document_id}` | Edit or delete a document.                   |
-| Assistant | 8000 | `GET /documents/{document_id}/revisions` | List document revisions.                   |
-| Assistant | 8000 | `GET /audit`          | List document audit events.                                   |
-| Assistant | 8000 | `GET /monitoring/summary` | Get monitoring totals.                                   |
-| Assistant | 8000 | `GET /metrics`        | Prometheus metrics; no authentication.                        |
+| Service   | Port | Method and path                          | Purpose                                                       |
+| --------- | ---- | ---------------------------------------- | ------------------------------------------------------------- |
+| Streamlit | 8501 | `GET /`                                  | Web interface.                                                |
+| Auth      | 8001 | `POST /signup`                           | Register with `username`, `password`, and `password_confirm`. |
+| Auth      | 8001 | `POST /login`                            | Authenticate and obtain a bearer token.                       |
+| Auth      | 8001 | `GET /verify`                            | Verify a bearer token.                                        |
+| Assistant | 8000 | `POST /analyze`                          | Analyze `code`.                                               |
+| Assistant | 8000 | `POST /generate_test`                    | Generate a test for `function`.                               |
+| Assistant | 8000 | `POST /explain_test`                     | Explain a pytest `test`.                                      |
+| Assistant | 8000 | `POST /full_pipeline`                    | Analyze `code` and, if optimal, generate and explain tests.   |
+| Assistant | 8000 | `POST /chat`                             | Chat using `message` and a user-specific thread.              |
+| Assistant | 8000 | `POST /history`                          | Retrieve a user's history by type.                            |
+| Assistant | 8000 | `GET /tickets`                           | List catalogue tickets.                                       |
+| Assistant | 8000 | `GET, POST /reviews`                     | List or request reviews.                                      |
+| Assistant | 8000 | `GET /reviews/{review_id}`               | Retrieve a review.                                            |
+| Assistant | 8000 | `GET /reviews/{review_id}/findings/{finding_index}/evidence` | Resolve model-selected evidence from Meilisearch. |
+| Assistant | 8000 | `GET, POST /reviews/{review_id}/feedback` | Read citation feedback counts or save a vote.                |
+| Assistant | 8000 | `GET, POST /documents`                   | List or add documents.                                        |
+| Assistant | 8000 | `PUT, DELETE /documents/{document_id}`   | Edit or delete a document.                                    |
+| Assistant | 8000 | `GET /documents/{document_id}/revisions` | List document revisions.                                      |
+| Assistant | 8000 | `GET /audit`                             | List document audit events.                                   |
+| Assistant | 8000 | `GET /monitoring/summary`                | Get monitoring totals.                                        |
+| Assistant | 8000 | `GET /metrics`                           | Prometheus metrics; no authentication.                        |
 
 Except `/metrics`, assistant endpoints require `Authorization: Bearer <access_token>`.
 Document changes additionally require a username in `MAINTAINERS`.

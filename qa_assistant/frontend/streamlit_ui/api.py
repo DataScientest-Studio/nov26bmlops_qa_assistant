@@ -11,12 +11,15 @@ def api_post(base_url: str, endpoint: str, payload: dict, authenticated: bool = 
     headers = {}
     if authenticated:
         headers["Authorization"] = f"Bearer {st.session_state.token}"
+    read_timeout = (
+        600 if base_url == API_URL and os.getenv("LITELLM_MODEL") == "local-review" else 120
+    )
     try:
         response = requests.post(
             f"{base_url}{endpoint}",
             json=payload,
             headers=headers,
-            timeout=(5, 120),
+            timeout=(5, read_timeout),
         )
     except requests.RequestException:
         st.error("Could not reach the service. Make sure the services are running.")

@@ -47,5 +47,5 @@ def history(input: HistoryInput, user: str = Depends(get_current_user)):
         return {"history": history}
     except Exception as e:
         log_operation_failure("history", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Internal server error") from e
 

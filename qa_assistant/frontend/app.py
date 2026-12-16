@@ -1,3 +1,5 @@
+import os
+
 import streamlit as st
 
 from streamlit_ui.auth import landing_page
@@ -15,22 +17,25 @@ def main():
         landing_page()
         return
 
+    legacy_features = os.getenv("DISPLAY_LEGACY_POC_FEATURES", "false").strip().lower()
+    if legacy_features not in {"true", "false"}:
+        st.error("DISPLAY_LEGACY_POC_FEATURES must be true or false.")
+        return
+
+    features = ["Ticket review"]
+    if legacy_features == "true":
+        features.extend([
+            "Code analysis",
+            "Test generation",
+            "Test explanation",
+            "Complete pipeline",
+        ])
+    features.extend(["Monitoring", "History", "Chat"])
+
     with st.sidebar:
         st.title("🐍 Test Assistant")
         st.caption(f"User: {st.session_state.username}")
-        page = st.radio(
-            "Features",
-            [
-                "Code analysis",
-                "Test generation",
-                "Test explanation",
-                "Complete pipeline",
-                "Chat",
-                "History",
-                "Ticket review",
-                "Monitoring",
-            ],
-        )
+        page = st.radio("Features", features)
         if st.button("Sign out"):
             st.session_state.clear()
             st.rerun()

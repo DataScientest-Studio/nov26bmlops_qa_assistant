@@ -30,6 +30,7 @@ def test_clear_ticket_is_prepared_but_not_judged(services):
     # A listed test is not evidence of coverage.
     assert {item.status for item in report.criteria} == {"uncertain"}
     assert [(c.section, c.revision) for c in report.citations] == [("1.1", 1)]
+    assert report.citations[0].reason == "Named by ticket TX-1 in the ticket catalogue."
     assert "not a heading" in report.citations[0].text
     assert report.scope.sut_revision == "abc123"
     assert report.scope.test_files[0].path == "tests/test_shop.py"
@@ -39,6 +40,20 @@ def test_clear_ticket_is_prepared_but_not_judged(services):
         "analyzing",
         "awaiting_assessment",
     ]
+
+
+def test_review_uses_csv_sections_without_user_stories(services, settings):
+    (settings.catalogue_path / "source_documents" / "user_stories.md").unlink()
+    tickets = settings.catalogue_path / "tabular_data" / "tickets.csv"
+    tickets.write_text(
+        tickets.read_text(encoding="utf-8").replace("§1.1", "§1.1 | §2"),
+        encoding="utf-8",
+    )
+
+    review = request(services)
+
+    assert review.status == ReviewStatus.AWAITING_ASSESSMENT
+    assert [citation.section for citation in review.report.citations] == ["1.1", "2"]
 
 
 def test_ambiguous_criterion_asks_a_question_without_inventing_a_value(services):

@@ -26,6 +26,20 @@ CREATE TABLE IF NOT EXISTS review_events (
     reason TEXT NOT NULL,
     at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS citation_feedback (
+    review_id TEXT NOT NULL REFERENCES reviews (id),
+    target_type TEXT NOT NULL CHECK (target_type IN ('citation', 'evidence')),
+    finding_index INTEGER NOT NULL,
+    citation_index INTEGER NOT NULL CHECK (citation_index >= 0),
+    target_hash TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    helpful INTEGER NOT NULL CHECK (helpful IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK ((target_type = 'citation' AND finding_index = -1)
+        OR (target_type = 'evidence' AND finding_index >= 0)),
+    PRIMARY KEY (review_id, target_type, finding_index, citation_index, actor)
+);
 CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,

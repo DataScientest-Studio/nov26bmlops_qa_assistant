@@ -21,6 +21,7 @@ def test_redis_client_uses_configured_url(monkeypatch):
 
 
 def test_meili_client_requires_configuration(monkeypatch):
+    monkeypatch.setenv("RAG_ENABLED", "false")
     monkeypatch.delenv("MEILI_URL", raising=False)
     monkeypatch.delenv("MEILI_KEY", raising=False)
     with pytest.raises(ValueError, match="MEILI_URL and MEILI_KEY are required"):

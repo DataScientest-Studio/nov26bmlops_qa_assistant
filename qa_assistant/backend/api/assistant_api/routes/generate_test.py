@@ -31,5 +31,5 @@ async def generate_test(
         return test["structured_response"]
     except Exception as e:
         log_operation_failure("generate_test", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Internal server error") from e
 

@@ -1,4 +1,4 @@
-"""Baseline metrics: request volume, latency, LLM usage and review outcomes.
+"""Metrics for requests, LLM usage, retrieval and review outcomes.
 Labels never carry user input: routes are recorded as path templates.
 """
 
@@ -64,8 +64,27 @@ class Metrics:
             ["model"],
             registry=self.registry,
         )
+        self.llm_fallbacks = Counter(
+            "qa_llm_fallbacks",
+            "Model calls answered by a fallback model of the proxy",
+            ["model"],
+            registry=self.registry,
+        )
         self.reviews = Counter(
             "qa_reviews", "Reviews processed", ["status"], registry=self.registry
+        )
+        self.rag_searches = Counter(
+            "qa_rag_searches", "Retrieval searches", ["kind", "outcome"],
+            registry=self.registry,
+        )
+        self.rag_duration = Histogram(
+            "qa_rag_search_duration_seconds", "Retrieval search duration", ["kind"],
+            buckets=BUCKETS, registry=self.registry,
+        )
+        self.rag_results = Histogram(
+            "qa_rag_search_results", "Passages returned by successful retrieval searches",
+            ["kind"], buckets=(0, 1, 2, 3, 5, 10, 20, 50, 100),
+            registry=self.registry,
         )
 
     def render(self) -> bytes:
@@ -102,6 +121,7 @@ class Metrics:
         calls = total("qa_llm_calls_total")
         unpriced = total("qa_llm_unpriced_calls_total")
         priced = total("qa_llm_calls_total", outcome="success") - unpriced
+        kinds = sorted({s.labels["kind"] for s in samples["qa_rag_searches_total"]})
         return {
             "since": self.started_at,
             "requests": {
@@ -141,9 +161,30 @@ class Metrics:
                     round(total("qa_llm_cost_usd_total"), 6) if priced > 0 else None
                 ),
                 "unpriced_calls": int(unpriced),
+                "fallbacks": int(total("qa_llm_fallbacks_total")),
             },
             "reviews": {
                 s.labels["status"]: int(s.value) for s in samples["qa_reviews_total"]
+            },
+            "rag": {
+                "searches": int(total("qa_rag_searches_total")),
+                "empty": int(total("qa_rag_searches_total", outcome="empty")),
+                "errors": int(total("qa_rag_searches_total", outcome="error")),
+                "fallbacks": int(total("qa_rag_searches_total", outcome="fallback")),
+                "returned_passages": int(total("qa_rag_search_results_sum")),
+                "average_ms": average_ms("qa_rag_search_duration_seconds"),
+                "by_kind": [
+                    {
+                        "kind": kind,
+                        "searches": int(total("qa_rag_searches_total", kind=kind)),
+                        "empty": int(total("qa_rag_searches_total", kind=kind, outcome="empty")),
+                        "errors": int(total("qa_rag_searches_total", kind=kind, outcome="error")),
+                        "fallbacks": int(total("qa_rag_searches_total", kind=kind, outcome="fallback")),
+                        "returned_passages": int(total("qa_rag_search_results_sum", kind=kind)),
+                        "average_ms": average_ms("qa_rag_search_duration_seconds", kind=kind),
+                    }
+                    for kind in kinds
+                ],
             },
         }
 
