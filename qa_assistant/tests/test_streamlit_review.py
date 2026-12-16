@@ -132,9 +132,10 @@ def test_review_page_shows_the_question_of_an_ambiguous_ticket(api):
     assert app.warning[0].value == "What response time is required?"
 
 
-def test_review_page_shows_model_evidence(api):
+@pytest.mark.parametrize("mode", ["live", "llm"])
+def test_review_page_shows_model_evidence(api, mode):
     review = deepcopy(REVIEW)
-    review["report"]["mode"] = "llm"
+    review["report"]["mode"] = mode
     excerpt = "### Responses\n\n| Situation | Status |\n| --- | --- |\n| Invalid | `422` |"
     review["report"]["ticket_assessment"] = {
         "summary": "Clarification needed.",
@@ -164,6 +165,7 @@ def test_review_page_shows_model_evidence(api):
     app = open_page("Ticket review")
     next(item for item in app.button if item.label == "Request review").click().run()
     assert not app.exception
+    assert any("**Mode:** live" in item.value for item in app.markdown)
     assert any("5.1" in item.label for item in app.expander)
     assert any(item.value == excerpt for item in app.markdown)
     assert not any(item.value == "Stored snapshot; do not display." for item in app.markdown)

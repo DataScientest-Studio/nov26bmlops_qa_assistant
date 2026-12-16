@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field, StrictBool, model_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 
 class AcceptanceCriterion(BaseModel):
@@ -163,7 +163,7 @@ class InspectedScope(BaseModel):
 
 class Report(BaseModel):
     version: int = 1
-    mode: str = "simulated"
+    mode: Literal["simulated", "live"] = "simulated"
     ticket_id: str
     issue_number: int | None = None
     title: str | None = None
@@ -173,6 +173,11 @@ class Report(BaseModel):
     citations: list[SpecCitation] = Field(default_factory=list)
     scope: InspectedScope = Field(default_factory=InspectedScope)
     notes: list[str] = Field(default_factory=list)
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def normalize_legacy_mode(cls, value: object) -> object:
+        return "live" if value == "llm" else value
 
 
 class ReviewEvent(BaseModel):

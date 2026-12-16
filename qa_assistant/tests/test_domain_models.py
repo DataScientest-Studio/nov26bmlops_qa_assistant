@@ -3,6 +3,7 @@ import pytest
 from backend.api.assistant_api.domain.models import (
     AcceptanceCriterion,
     InvalidTransition,
+    Report,
     ReviewStatus,
     Ticket,
     check_transition,
@@ -35,6 +36,12 @@ def test_ticket_defaults_spec_sections_to_a_new_list():
 
     assert first.spec_sections == ["2.1"]
     assert second.spec_sections == []
+
+
+def test_legacy_llm_report_mode_is_normalized_to_live():
+    report = Report(mode="llm", ticket_id="TX-101", summary="Reviewed.")
+
+    assert report.mode == "live"
 
 
 def test_review_status_transition_rules_accept_and_reject_transitions():

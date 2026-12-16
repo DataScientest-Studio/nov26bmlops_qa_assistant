@@ -55,7 +55,7 @@ def test_findings_are_cited_and_trigger_clarification(setup):
     assessor = FakeAssessor([finding()])
     review = run_review(setup, assessor)
     assert review.status == ReviewStatus.AWAITING_CLARIFICATION
-    assert review.report.mode == "llm"
+    assert review.report.mode == "live"
     assert len(assessor.calls) == 1
     ticket, spec = assessor.calls[0]
     assert ticket.title == "Limits" and len(ticket.acceptance_criteria) == 2

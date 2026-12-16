@@ -89,7 +89,9 @@ def show_review(review: dict):
     st.divider()
     title = report.get("title")
     st.subheader(f"{review['ticket_id']}: {title}" if title else review["ticket_id"])
-    st.markdown(f"**Status:** `{review['status']}` · **Mode:** {report.get('mode')}")
+    mode = "live" if report.get("mode") == "llm" else report.get("mode")
+    has_assessment = assessment is not None
+    st.markdown(f"**Status:** `{review['status']}` · **Mode:** {mode}")
     if review["status"] == "blocked":
         st.error(report.get("summary"))
     else:
@@ -97,14 +99,14 @@ def show_review(review: dict):
 
     for item in report.get("criteria", []):
         with st.container(border=True):
-            if report.get("mode") == "llm":
+            if has_assessment:
                 st.markdown(f"**{item['criterion_id']}**")
             else:
                 st.markdown(f"**{item['criterion_id']}** · `{item['status']}`")
             st.write(item["text"])
             if item.get("question"):
                 st.warning(item["question"])
-            if report.get("mode") != "llm":
+            if not has_assessment:
                 st.caption(f"{item['rationale']} Next: {item['next_action']}")
 
     if assessment:

@@ -179,7 +179,7 @@ class ReviewService:
                     "Coverage has not been assessed yet."
                 )
         report = Report(
-            mode="llm" if assessment else "simulated",
+            mode="live" if assessment else "simulated",
             ticket_id=ticket.id,
             issue_number=issue_number,
             title=ticket.title,
