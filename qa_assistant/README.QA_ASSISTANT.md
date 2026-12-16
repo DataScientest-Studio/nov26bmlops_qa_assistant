@@ -122,7 +122,7 @@ the template inside `qa_assistant/` for the assistant.
    MEILI_KEY=<your_local_meilisearch_master_key>
    EMBED_DIM=384
    CHAT_MODEL=groq:openai/gpt-oss-120b
-   LANGSMITH_TRACING=true
+   LANGSMITH_TRACING=false
    ```
 
    `PROXY_KEY` and `MEILI_KEY` have no built-in default: Compose refuses to
@@ -150,6 +150,7 @@ the template inside `qa_assistant/` for the assistant.
    or delete an existing account.
 
    `.env` is ignored by Git. Never commit API keys, passwords, or tokens.
+   Tracing is disabled by default in `.env.example` and when the variable is unset.
    `LANGSMITH_TRACING=true` enables both LangChain tracing and LiteLLM's
    LangSmith success/failure callbacks. With credentials configured, these can
    send prompts and responses (ticket text, specification passages and test

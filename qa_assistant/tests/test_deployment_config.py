@@ -137,3 +137,8 @@ def test_local_embeddings_do_not_use_the_provider_key():
 def test_env_example_has_no_invalid_development_account():
     lines = (ROOT / ".env.example").read_text().splitlines()
     assert not [line for line in lines if line.startswith("DEV_AUTH_")]
+
+
+def test_env_example_disables_langsmith_tracing_by_default():
+    lines = (ROOT / ".env.example").read_text().splitlines()
+    assert "LANGSMITH_TRACING=false" in lines
