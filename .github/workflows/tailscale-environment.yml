@@ -1,7 +1,6 @@
-# Example only: an administrator must configure required reviewers for the
-# tailscale-api-approval environment before this workflow is enabled.
-# Without that protection, the job runs immediately. Private repositories
-# require a plan that supports required reviewers.
+# Configure each supported user's environment with that user as its required
+# reviewer before enabling this workflow. The existing tailscale-api-approval
+# environment is the protected fallback for unsupported PR authors.
 name: TailScale connection test (environment approval)
 
 on:
@@ -16,13 +15,18 @@ concurrency:
 jobs:
   api-tests:
     runs-on: ubuntu-latest
-    environment: tailscale-api-approval
+    if: >-
+      github.event.pull_request.user.login == 'serhatgemici' ||
+      github.event.pull_request.user.login == 'salarhp'
+    environment:
+      name: ${{ github.event.pull_request.user.login == 'serhatgemici' && 'tailscale-api-approval-serhatgemici' || github.event.pull_request.user.login == 'salarhp' && 'tailscale-api-approval-salarhp' || 'tailscale-api-approval' }}
 
     env:
-      API_HOST_OWNER: ${{ github.actor == 'serhatgemici' && 'serhat' || github.actor == 'salarhp' && 'salar' || 'unsupported' }}
-      TS_HOST: ${{ secrets[format('{0}_TS_HOST', github.actor == 'serhatgemici' && 'SERHAT' || github.actor == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
-      TS_OAUTH_CLIENT_ID: ${{ secrets[format('{0}_TS_OAUTH_CLIENT_ID', github.actor == 'serhatgemici' && 'SERHAT' || github.actor == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
-      TS_OAUTH_SECRET: ${{ secrets[format('{0}_TS_OAUTH_SECRET', github.actor == 'serhatgemici' && 'SERHAT' || github.actor == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
+      PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+      API_HOST_OWNER: ${{ github.event.pull_request.user.login == 'serhatgemici' && 'serhat' || github.event.pull_request.user.login == 'salarhp' && 'salar' || 'unsupported' }}
+      TS_HOST: ${{ secrets[format('{0}_TS_HOST', github.event.pull_request.user.login == 'serhatgemici' && 'SERHAT' || github.event.pull_request.user.login == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
+      TS_OAUTH_CLIENT_ID: ${{ secrets[format('{0}_TS_OAUTH_CLIENT_ID', github.event.pull_request.user.login == 'serhatgemici' && 'SERHAT' || github.event.pull_request.user.login == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
+      TS_OAUTH_SECRET: ${{ secrets[format('{0}_TS_OAUTH_SECRET', github.event.pull_request.user.login == 'serhatgemici' && 'SERHAT' || github.event.pull_request.user.login == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
       AUTH_PORT: "8001"
       ASSISTANT_PORT: "8000"
       TEST_USERNAME: default123
@@ -32,7 +36,7 @@ jobs:
         run: |
           if [ "$API_HOST_OWNER" = "unsupported" ] ||
              [ -z "$TS_HOST" ] || [ -z "$TS_OAUTH_CLIENT_ID" ] || [ -z "$TS_OAUTH_SECRET" ]; then
-            echo "Unsupported actor or missing Tailscale/API secrets: ${GITHUB_ACTOR}"
+            echo "Unsupported PR author or missing Tailscale/API secrets: ${PR_AUTHOR}"
             exit 1
           fi
 
