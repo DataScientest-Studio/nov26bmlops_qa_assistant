@@ -19,7 +19,13 @@ from backend.api.assistant_api.domain.models import (
     Ticket,
     TicketAssessment,
 )
-from backend.api.assistant_api.rag.models import ChunkKind, Passage, Retriever
+from backend.api.assistant_api.rag.hybrid import TEIError
+from backend.api.assistant_api.rag.models import (
+    ChunkKind,
+    LexicalFallbackRetriever,
+    Passage,
+    Retriever,
+)
 from backend.api.assistant_api.store.documents import (
     DocumentError,
     DocumentStore,
@@ -242,18 +248,28 @@ class ReviewService:
         """Attach candidate passages. A retrieval failure never blocks the review."""
         if self._retriever is None:
             return criteria
-        enriched = []
         try:
-            for item in criteria:
-                retrieved_spec = self._search(item.text, ChunkKind.SPEC, k=5)[:3]
-                enriched.append(
-                    item.model_copy(
-                        update={
-                            "retrieved_spec": retrieved_spec,
-                            "candidate_tests": self._search(item.text, ChunkKind.TEST),
-                        }
-                    )
+            enriched = self._retrieve_candidates(criteria)
+        except TEIError as exc:
+            logger.warning(
+                "hybrid_retrieval_failed_falling_back error_type=%s",
+                type(exc).__name__,
+            )
+            try:
+                enriched = self._retrieve_candidates(criteria, lexical_only=True)
+            except Exception as fallback_exc:
+                logger.warning(
+                    "lexical_retrieval_fallback_failed error_type=%s",
+                    type(fallback_exc).__name__,
                 )
+                notes.append(
+                    "Hybrid retrieval failed and lexical fallback is unavailable; "
+                    "no passages were attached."
+                )
+                return criteria
+            notes.append("Hybrid retrieval failed; lexical-only results were used.")
+            notes.append(RETRIEVAL_NOTE)
+            return enriched
         except Exception as exc:
             logger.warning("retrieval_failed error_type=%s", type(exc).__name__)
             notes.append("Retrieval is unavailable; no passages were attached.")
@@ -261,13 +277,37 @@ class ReviewService:
         notes.append(RETRIEVAL_NOTE)
         return enriched
 
+    def _retrieve_candidates(
+        self, criteria: list[CriterionResult], *, lexical_only: bool = False
+    ) -> list[CriterionResult]:
+        enriched = []
+        for item in criteria:
+            retrieved_spec = self._search(
+                item.text, ChunkKind.SPEC, k=5, lexical_only=lexical_only
+            )[:3]
+            enriched.append(
+                item.model_copy(
+                    update={
+                        "retrieved_spec": retrieved_spec,
+                        "candidate_tests": self._search(item.text, ChunkKind.TEST),
+                    }
+                )
+            )
+        return enriched
+
     def _search(
-        self, query: str, kind: ChunkKind, k: int = 3
+        self, query: str, kind: ChunkKind, k: int = 3, *, lexical_only: bool = False
     ) -> list[RetrievedPassage]:
         assert self._retriever is not None
+        if lexical_only:
+            if not isinstance(self._retriever, LexicalFallbackRetriever):
+                raise RuntimeError("The configured retriever has no lexical fallback.")
+            passages = self._retriever.search_lexical(query, k=k, kind=kind)
+        else:
+            passages = self._retriever.search(query, k=k, kind=kind)
         return [
             self._passage(passage)
-            for passage in self._retriever.search(query, k=k, kind=kind)
+            for passage in passages
         ]
 
     @staticmethod

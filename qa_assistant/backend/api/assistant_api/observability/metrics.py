@@ -170,6 +170,7 @@ class Metrics:
                 "searches": int(total("qa_rag_searches_total")),
                 "empty": int(total("qa_rag_searches_total", outcome="empty")),
                 "errors": int(total("qa_rag_searches_total", outcome="error")),
+                "fallbacks": int(total("qa_rag_searches_total", outcome="fallback")),
                 "returned_passages": int(total("qa_rag_search_results_sum")),
                 "average_ms": average_ms("qa_rag_search_duration_seconds"),
                 "by_kind": [
@@ -178,6 +179,7 @@ class Metrics:
                         "searches": int(total("qa_rag_searches_total", kind=kind)),
                         "empty": int(total("qa_rag_searches_total", kind=kind, outcome="empty")),
                         "errors": int(total("qa_rag_searches_total", kind=kind, outcome="error")),
+                        "fallbacks": int(total("qa_rag_searches_total", kind=kind, outcome="fallback")),
                         "returned_passages": int(total("qa_rag_search_results_sum", kind=kind)),
                         "average_ms": average_ms("qa_rag_search_duration_seconds", kind=kind),
                     }

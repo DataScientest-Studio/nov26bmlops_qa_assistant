@@ -10,7 +10,13 @@ from typing import Protocol
 import requests
 
 from backend.api.assistant_api.rag.index import check_filters
-from backend.api.assistant_api.rag.models import Chunk, ChunkKind, Passage, Retriever, as_kinds
+from backend.api.assistant_api.rag.models import (
+    Chunk,
+    ChunkKind,
+    Passage,
+    Retriever,
+    as_kinds,
+)
 from backend.api.assistant_api.store.documents import refuse_held_out
 
 RRF_K = 60
@@ -101,6 +107,16 @@ class HybridRetriever:
         self._signature: str | None = None
         self._lock = Lock()
 
+    def search_lexical(
+        self,
+        query: str,
+        *,
+        k: int = 5,
+        kind: ChunkKind | Iterable[ChunkKind] | None = None,
+        filters: Mapping[str, str] | None = None,
+    ) -> list[Passage]:
+        return self._lexical.search(query, k=k, kind=kind, filters=filters)
+
     def _document_vectors(self, chunks: list[Chunk]) -> dict[str, list[float]]:
         with self._lock:
             signature = self._embeddings.signature()
@@ -143,7 +159,7 @@ class HybridRetriever:
     ) -> list[Passage]:
         kinds = as_kinds(kind)
         forwarded_kind = kind if kind is None or isinstance(kind, ChunkKind) else kinds
-        lexical = self._lexical.search(query, k=k, kind=forwarded_kind, filters=filters)
+        lexical = self.search_lexical(query, k=k, kind=forwarded_kind, filters=filters)
         if kinds != (ChunkKind.SPEC,) or k <= 0:
             return lexical
         selected = check_filters(filters)

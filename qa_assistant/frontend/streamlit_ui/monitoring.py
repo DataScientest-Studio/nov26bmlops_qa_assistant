@@ -37,12 +37,13 @@ def monitoring_page():
         if rag is None:
             st.info("RAG metrics are unavailable from the assistant API.")
         else:
-            columns = st.columns(4)
+            columns = st.columns(5)
             columns[0].metric("Searches", rag["searches"])
             columns[1].metric("Empty searches", rag["empty"])
-            columns[2].metric("Search errors", rag["errors"])
+            columns[2].metric("Lexical fallbacks", rag["fallbacks"])
+            columns[3].metric("Search errors", rag["errors"])
             average = rag["average_ms"]
-            columns[3].metric("Average search latency", "unknown" if average is None else f"{average} ms")
+            columns[4].metric("Average search latency", "unknown" if average is None else f"{average} ms")
             st.caption(
                 f"{rag['returned_passages']} passages returned before workflow selection and validation. "
                 "Counts include individual spec and test searches."

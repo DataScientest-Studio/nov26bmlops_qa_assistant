@@ -289,12 +289,13 @@ def test_monitoring_page_does_not_invent_a_cost(api):
 def test_monitoring_page_shows_retrieval_metrics(api):
     summary = deepcopy(SUMMARY)
     summary["rag"] = {
-        "searches": 3, "empty": 1, "errors": 1, "returned_passages": 2,
+        "searches": 3, "empty": 1, "errors": 1, "fallbacks": 2,
+        "returned_passages": 2,
         "average_ms": 12.5,
         "by_kind": [
-            {"kind": "spec", "searches": 2, "empty": 1, "errors": 0,
+            {"kind": "spec", "searches": 2, "empty": 1, "errors": 0, "fallbacks": 2,
              "returned_passages": 2, "average_ms": 10.0},
-            {"kind": "test", "searches": 1, "empty": 0, "errors": 1,
+            {"kind": "test", "searches": 1, "empty": 0, "errors": 1, "fallbacks": 0,
              "returned_passages": 0, "average_ms": 17.5},
         ],
     }
@@ -304,6 +305,7 @@ def test_monitoring_page_shows_retrieval_metrics(api):
     metrics = {item.label: item.value for item in app.metric}
     assert metrics["Searches"] == "3"
     assert metrics["Empty searches"] == "1"
+    assert metrics["Lexical fallbacks"] == "2"
     assert metrics["Search errors"] == "1"
     assert metrics["Average search latency"] == "12.5 ms"
     assert any("before workflow selection and validation" in item.value for item in app.caption)

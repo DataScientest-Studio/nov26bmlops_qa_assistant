@@ -136,6 +136,27 @@ def test_retrieval_metrics_count_results_empty_and_errors_without_query_labels()
     assert "private query" not in rendered and "private passage" not in rendered
 
 
+def test_lexical_fallback_retrieval_is_counted():
+    passage = Passage(chunk=Chunk(
+        key="fallback", kind=ChunkKind.SPEC, source="spec", version="1",
+        content_hash="hash", text="fallback passage",
+    ))
+
+    class Retriever:
+        def search(self, query, *, k=5, kind=None, filters=None):
+            return []
+
+        def search_lexical(self, query, *, k=5, kind=None, filters=None):
+            return [passage]
+
+    metrics = Metrics()
+    retriever = InstrumentedRetriever(Retriever(), metrics)
+    assert retriever.search_lexical("query", kind=ChunkKind.SPEC) == [passage]
+    rag = metrics.summary()["rag"]
+    assert rag["fallbacks"] == 1
+    assert rag["by_kind"][0]["fallbacks"] == 1
+
+
 def test_retrieval_metrics_have_no_latency_before_any_search():
     rag = Metrics().summary()["rag"]
     assert rag["searches"] == rag["empty"] == rag["errors"] == 0

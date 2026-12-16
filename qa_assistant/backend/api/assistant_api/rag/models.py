@@ -3,7 +3,7 @@
 import hashlib
 from collections.abc import Iterable, Mapping
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
 
@@ -61,6 +61,18 @@ class Passage(BaseModel):
 
 class Retriever(Protocol):
     def search(
+        self,
+        query: str,
+        *,
+        k: int = 5,
+        kind: ChunkKind | Iterable[ChunkKind] | None = None,
+        filters: Mapping[str, str] | None = None,
+    ) -> list[Passage]: ...
+
+
+@runtime_checkable
+class LexicalFallbackRetriever(Protocol):
+    def search_lexical(
         self,
         query: str,
         *,

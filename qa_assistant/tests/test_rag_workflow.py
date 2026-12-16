@@ -2,6 +2,10 @@ import pytest
 
 from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.domain.models import ReviewStatus
+from backend.api.assistant_api.observability.metrics import Metrics
+from backend.api.assistant_api.observability.rag import InstrumentedRetriever
+from backend.api.assistant_api.rag.hybrid import HybridRetriever, TEIError
+from backend.api.assistant_api.rag.models import ChunkKind
 from backend.api.assistant_api.workflow.factory import build_services
 
 from test_rag_ingest import Setup
@@ -57,6 +61,25 @@ def test_a_failing_search_does_not_block_the_review(setup):
     assert result.status == ReviewStatus.AWAITING_ASSESSMENT
     assert any("Retrieval is unavailable" in note for note in result.report.notes)
     assert "search service down" not in " ".join(result.report.notes)
+
+
+def test_tei_failure_falls_back_to_lexical_retrieval(setup):
+    class BrokenEmbeddings:
+        def signature(self):
+            return "test-model"
+
+        def embed(self, texts):
+            raise TEIError("TEI unavailable")
+
+    metrics = Metrics()
+    hybrid = HybridRetriever(setup.retriever, setup.index, BrokenEmbeddings())
+    retriever = InstrumentedRetriever(hybrid, metrics)
+    result = review(setup, retriever)
+
+    assert result.status == ReviewStatus.AWAITING_ASSESSMENT
+    assert all(criterion.retrieved_spec for criterion in result.report.criteria)
+    assert any("lexical-only results were used" in note for note in result.report.notes)
+    assert metrics.summary()["rag"]["fallbacks"] > 0
 
 
 def test_an_ambiguous_criterion_still_asks_for_a_clarification(setup):
