@@ -23,7 +23,13 @@ class ContextCapture:
     def __init__(self) -> None:
         self.spec: list[RetrievedPassage] | None = None
 
-    def assess(self, ticket: Ticket, spec: list[RetrievedPassage]) -> Assessment:
+    def assess(
+        self,
+        ticket: Ticket,
+        spec: list[RetrievedPassage],
+        *,
+        bypass_cache: bool = False,
+    ) -> Assessment:
         self.spec = spec
         return Assessment(summary="Context captured for evaluation.", findings=[])
 

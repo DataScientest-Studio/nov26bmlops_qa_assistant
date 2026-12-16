@@ -228,7 +228,9 @@ class ReviewService:
             notes.append("The first model assessment attempt failed; a retry was performed.")
             try:
                 assessment = apply_assessment(
-                    self._assessor.assess(ticket, spec), ticket, spec
+                    self._assessor.assess(ticket, spec, bypass_cache=True),
+                    ticket,
+                    spec,
                 )
             except Exception as retry_exc:
                 logger.warning(

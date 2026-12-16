@@ -75,7 +75,14 @@ def build_services(
         from backend.api.assistant_api.agents.ticket_review_agent import LLMAssessor
         from backend.api.assistant_api.core.llm import get_llm
 
-        assessor = LLMAssessor(get_llm(settings))
+        assessor = LLMAssessor(
+            get_llm(settings),
+            retry_model=(
+                get_llm(settings, bypass_cache=True)
+                if settings.proxy_url is not None
+                else None
+            ),
+        )
     reviews = ReviewService(
         tickets=tickets,
         reviews=review_store,

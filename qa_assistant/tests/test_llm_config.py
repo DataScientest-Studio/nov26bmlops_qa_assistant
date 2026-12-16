@@ -17,6 +17,17 @@ def test_get_llm_uses_litellm_proxy(monkeypatch):
     assert llm.openai_api_base == "http://litellm:4000/v1"
 
 
+def test_get_llm_can_bypass_litellm_cache_on_retry(monkeypatch):
+    monkeypatch.setenv("PROXY_URL", "http://litellm:4000")
+    monkeypatch.setenv("PROXY_KEY", "test-proxy-key")
+
+    from backend.api.assistant_api.core.llm import get_llm
+
+    llm = get_llm(bypass_cache=True)
+
+    assert llm.extra_body == {"cache": {"no-cache": True}}
+
+
 def test_get_llm_falls_back_to_provider_model(monkeypatch):
     monkeypatch.delenv("PROXY_URL", raising=False)
     monkeypatch.delenv("PROXY_KEY", raising=False)

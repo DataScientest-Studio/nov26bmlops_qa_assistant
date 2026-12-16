@@ -7,7 +7,12 @@ from langchain_openai import ChatOpenAI
 from backend.api.assistant_api.agents.ticket_review_agent import LLMAssessor
 from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.core.schemas import Assessment, Finding
-from backend.api.assistant_api.domain.models import CoverageStatus, RetrievedPassage, ReviewStatus
+from backend.api.assistant_api.domain.models import (
+    CoverageStatus,
+    RetrievedPassage,
+    ReviewStatus,
+    Ticket,
+)
 from backend.api.assistant_api.rag.models import Chunk, ChunkKind, Passage
 from backend.api.assistant_api.store.documents import HeldOutDocument, content_hash
 from backend.api.assistant_api.workflow.factory import build_services
@@ -18,11 +23,13 @@ from test_rag_ingest import Setup
 class FakeAssessor:
     def __init__(self, findings=(), error=None):
         self.calls = []
+        self.cache_bypass = []
         self.findings = list(findings)
         self.error = error
 
-    def assess(self, ticket, spec):
+    def assess(self, ticket, spec, *, bypass_cache=False):
         self.calls.append((ticket, spec))
+        self.cache_bypass.append(bypass_cache)
         if self.error:
             raise self.error
         return Assessment(summary="Review required.", findings=self.findings)
@@ -71,9 +78,11 @@ def test_invalid_first_assessment_is_retried(setup):
     class RetryAssessor:
         def __init__(self):
             self.calls = 0
+            self.cache_bypass = []
 
-        def assess(self, ticket, spec):
+        def assess(self, ticket, spec, *, bypass_cache=False):
             self.calls += 1
+            self.cache_bypass.append(bypass_cache)
             if self.calls == 1:
                 return Assessment(
                     summary="Invalid first response.",
@@ -86,8 +95,43 @@ def test_invalid_first_assessment_is_retried(setup):
 
     assert review.status == ReviewStatus.AWAITING_CLARIFICATION
     assert assessor.calls == 2
+    assert assessor.cache_bypass == [False, True]
     assert review.report.ticket_assessment.summary == "Valid retry."
     assert any("retry was performed" in note for note in review.report.notes)
+
+
+def test_llm_assessor_selects_uncached_retry_agent(monkeypatch):
+    from backend.api.assistant_api.agents import ticket_review_agent
+
+    calls = []
+
+    class FakeAgent:
+        def __init__(self, model):
+            self.model = model
+
+        def invoke(self, _):
+            calls.append(self.model)
+            return {"structured_response": Assessment(summary=self.model, findings=[])}
+
+    monkeypatch.setattr(
+        ticket_review_agent,
+        "create_agent",
+        lambda *, model, **kwargs: FakeAgent(model),
+    )
+    assessor = ticket_review_agent.LLMAssessor("primary", retry_model="fresh")
+    ticket = Ticket(
+        id="TX-1",
+        title="Example",
+        story="Story",
+        module="test",
+        priority="low",
+        status="open",
+        acceptance_criteria=[],
+    )
+
+    assert assessor.assess(ticket, []).summary == "primary"
+    assert assessor.assess(ticket, [], bypass_cache=True).summary == "fresh"
+    assert calls == ["primary", "fresh"]
 
 
 def test_duplicate_spec_references_are_deduplicated(setup):

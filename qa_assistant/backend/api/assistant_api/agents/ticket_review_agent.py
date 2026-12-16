@@ -13,15 +13,30 @@ from backend.api.assistant_api.store.documents import refuse_held_out
 
 
 class LLMAssessor:
-    def __init__(self, model: BaseChatModel):
-        self._agent = create_agent(
+    def __init__(
+        self, model: BaseChatModel, retry_model: BaseChatModel | None = None
+    ):
+        self._agent = self._create_agent(model)
+        self._retry_agent = (
+            self._create_agent(retry_model) if retry_model is not None else self._agent
+        )
+
+    @staticmethod
+    def _create_agent(model: BaseChatModel):
+        return create_agent(
             model=model,
             tools=[],
             system_prompt=ticket_review_prompt.messages[0].format(),
             response_format=ProviderStrategy(Assessment),
         )
 
-    def assess(self, ticket: Ticket, spec: list[RetrievedPassage]) -> Assessment:
+    def assess(
+        self,
+        ticket: Ticket,
+        spec: list[RetrievedPassage],
+        *,
+        bypass_cache: bool = False,
+    ) -> Assessment:
         for passage in spec:
             refuse_held_out(passage.source, passage.excerpt)
         data = {
@@ -41,5 +56,6 @@ class LLMAssessor:
         payload = json.dumps(data, ensure_ascii=True)
         refuse_held_out("ticket", payload)
         messages = ticket_review_prompt.format_messages(payload=payload)
-        response = self._agent.invoke({"messages": messages[1:]})
+        agent = self._retry_agent if bypass_cache else self._agent
+        response = agent.invoke({"messages": messages[1:]})
         return Assessment.model_validate(response["structured_response"])

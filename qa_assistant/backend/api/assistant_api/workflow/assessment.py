@@ -12,7 +12,13 @@ from backend.api.assistant_api.domain.models import (
 
 
 class Assessor(Protocol):
-    def assess(self, ticket: Ticket, spec: list[RetrievedPassage]) -> Assessment: ...
+    def assess(
+        self,
+        ticket: Ticket,
+        spec: list[RetrievedPassage],
+        *,
+        bypass_cache: bool = False,
+    ) -> Assessment: ...
 
 
 def apply_assessment(
