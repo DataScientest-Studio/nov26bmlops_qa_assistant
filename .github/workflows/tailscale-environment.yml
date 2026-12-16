@@ -75,3 +75,5 @@ jobs:
           curl --fail-with-body \
             -H "Authorization: Bearer ${API_TOKEN}" \
             "http://${TS_HOST}:${ASSISTANT_PORT}/monitoring/summary"
+
+# remove this line after verifying the workflow works correctly
