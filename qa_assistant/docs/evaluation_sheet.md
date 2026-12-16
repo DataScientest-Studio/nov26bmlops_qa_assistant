@@ -50,13 +50,16 @@ token limit; no embeddings are written to the index and no LLM is called.
 | Lexical | 0.839 | 0.935 | 0.984 | 0.938 | 2440 | 0.08 |
 | Hybrid RRF | 0.806 | 0.968 | 1.000 | 0.935 | 2367 | 1.79 |
 
-These are single local runs, not a latency benchmark. Hybrid time includes the
+These are single local runs, not a latency benchmark. Hybrid did not demonstrate
+an overall ranking gain: recall@1 and MRR are slightly lower, while the
+recall@3 and recall@5 increases each amount to one additional criterion in this
+31-criterion dev set. Keep this as an experiment, not evidence to adopt hybrid
+retrieval as the default. Hybrid time includes the
 cold-start embedding of 10 spec chunks, plus the 35 scored and no-reference
 queries; subsequent queries reuse the document cache. At k=5, AC-101-5 misses
-one expected section lexically but not with hybrid. Hybrid improves recall@3
-and recall@5 while recall@1 and MRR decrease slightly. The ticket-level label
-and indirect-reference limitations above apply to both methods, and no LLM
-review quality was measured.
+one expected section lexically but not with hybrid. The ticket-level label and
+indirect-reference limitations above apply to both methods, and no LLM review
+quality was measured.
 
 Dense retrieval also returned passages for the synthetic TX-999 no-reference
 query, for which lexical returned none. In the actual workflow TX-999 is blocked
