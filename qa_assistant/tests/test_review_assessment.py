@@ -67,6 +67,29 @@ def test_findings_are_cited_and_trigger_clarification(setup):
     assert all(c.status == CoverageStatus.UNCERTAIN for c in review.report.criteria)
 
 
+def test_invalid_first_assessment_is_retried(setup):
+    class RetryAssessor:
+        def __init__(self):
+            self.calls = 0
+
+        def assess(self, ticket, spec):
+            self.calls += 1
+            if self.calls == 1:
+                return Assessment(
+                    summary="Invalid first response.",
+                    findings=[finding(spec_indices=[99])],
+                )
+            return Assessment(summary="Valid retry.", findings=[finding()])
+
+    assessor = RetryAssessor()
+    review = run_review(setup, assessor)
+
+    assert review.status == ReviewStatus.AWAITING_CLARIFICATION
+    assert assessor.calls == 2
+    assert review.report.ticket_assessment.summary == "Valid retry."
+    assert any("retry was performed" in note for note in review.report.notes)
+
+
 def test_duplicate_spec_references_are_deduplicated(setup):
     assessor = FakeAssessor([finding(spec_indices=[0, 0])])
     review = run_review(setup, assessor)

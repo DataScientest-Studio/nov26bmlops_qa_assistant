@@ -214,9 +214,22 @@ class ReviewService:
             notes.append("No current specification passages were retrieved; comparison is incomplete.")
         try:
             assessment = apply_assessment(self._assessor.assess(ticket, spec), ticket, spec)
-        except Exception as exc:
-            logger.warning("review_assessment_failed error_type=%s", type(exc).__name__)
-            raise Blocked("Model assessment failed; see the service log.") from exc
+        except Exception as first_exc:
+            logger.warning(
+                "review_assessment_failed attempt=1 error_type=%s",
+                type(first_exc).__name__,
+            )
+            notes.append("The first model assessment attempt failed; a retry was performed.")
+            try:
+                assessment = apply_assessment(
+                    self._assessor.assess(ticket, spec), ticket, spec
+                )
+            except Exception as retry_exc:
+                logger.warning(
+                    "review_assessment_failed attempt=2 error_type=%s",
+                    type(retry_exc).__name__,
+                )
+                raise Blocked("Model assessment failed; see the service log.") from retry_exc
         notes.append(
             "Model ticket review is a draft based on limited context, not proof of correctness; "
             "human review is required."
