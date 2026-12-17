@@ -95,3 +95,64 @@ def test_hybrid_evaluation_uses_same_cases_and_rejects_stale_index(tmp_path, mon
     index.upsert([chunks[0].model_copy(update={"text": "stale"})])
     with pytest.raises(RuntimeError, match="does not match"):
         hybrid.main(["--json"])
+
+
+def _report(recall, mrr):
+    return retrieval.Report(mode="simulated", ks=(1, 5), cases=2, recall=recall, mrr=mrr)
+
+
+def test_thresholds_report_every_result_below_its_minimum():
+    report = _report({1: 0.8, 5: 0.9}, 0.85)
+
+    assert retrieval.check_thresholds(report, {1: 0.8, 5: 0.9}, 0.85) == []
+    assert retrieval.check_thresholds(report, {5: 0.95}, 0.9) == [
+        "recall@5 0.900 is below 0.95",
+        "MRR 0.850 is below 0.9",
+    ]
+    assert retrieval.check_thresholds(report, {3: 0.5}, None) == [
+        "recall@3 was not measured; add --k 3"
+    ]
+    assert retrieval.parse_recall_thresholds(["3=0.9", "5=0.95"]) == {3: 0.9, 5: 0.95}
+
+
+def test_main_exits_with_status_3_when_a_threshold_is_missed(tmp_path, monkeypatch, capsys):
+    settings = make_settings(tmp_path)
+    monkeypatch.setattr(Settings, "from_env", lambda: settings)
+    cases = [Case("T/A", "A basket holds items", ("1.1",)), Case("T/B", "zebra", ("1.1",))]
+    monkeypatch.setattr(retrieval, "build_cases", lambda tickets: cases)
+
+    assert retrieval.main(["--k", "1", "--min-recall", "1=0.4"]) == 0
+    assert retrieval.main(["--k", "1", "--min-recall", "1=1.0", "--min-mrr", "1.0"]) == 3
+    err = capsys.readouterr().err
+    assert "FAILED: recall@1 0.500 is below 1.0" in err
+    assert "FAILED: MRR 0.500 is below 1.0" in err
+
+
+def test_score_separation_says_whether_a_threshold_could_tell_the_queries_apart():
+    clear = retrieval.Report(
+        mode="simulated", ks=(1,), in_scope_scores=[3.0, 4.0], out_of_scope_scores=[1.0, 2.0]
+    )
+    overlap = retrieval.Report(
+        mode="simulated", ks=(1,), in_scope_scores=[1.5, 4.0], out_of_scope_scores=[2.0]
+    )
+
+    assert clear.score_separation()["separable"] is True
+    assert overlap.score_separation() == {
+        "lowest_in_scope_top_score": 1.5,
+        "highest_out_of_scope_top_score": 2.0,
+        "separable": False,
+        "in_scope_below_highest_out_of_scope": 1,
+    }
+    assert retrieval.Report(mode="simulated", ks=(1,)).score_separation() is None
+
+
+def test_evaluation_records_top_scores_of_answerable_and_out_of_scope_queries():
+    index = MemoryIndex()
+    index.upsert(chunk_specification(SPEC, source="spec", revision=1, content_hash="h"))
+    cases = [Case("T/A", "A basket holds items", ("1.1",))]
+
+    report = evaluate(IndexRetriever(index), cases, spec_chars=len(SPEC), mode="simulated")
+
+    assert len(report.in_scope_scores) == 1 and report.in_scope_scores[0] > 0
+    assert len(report.out_of_scope_scores) == len(retrieval.OUT_OF_SCOPE_QUERIES)
+    assert "Top retrieval score" in retrieval.render(report)

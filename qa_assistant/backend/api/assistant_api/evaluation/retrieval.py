@@ -7,6 +7,10 @@ expected section; they are abstention cases and are reported apart.
 `reference_cases.csv` is never read here; it is reserved for the final evaluation.
 
     python -m backend.api.assistant_api.evaluation.retrieval [--live] [--k 1 3 5] [--json]
+        [--min-recall 3=0.9 5=0.95] [--min-mrr 0.9]
+
+With --min-recall or --min-mrr the command exits with status 3 when a result is below
+its threshold, so a scheduled or pull-request run fails on a retrieval regression.
 
 Without --live the spec is indexed in memory ("simulated"); with --live the
 already ingested Meilisearch index is queried ("live").
@@ -22,6 +26,31 @@ from backend.api.assistant_api.rag.models import ChunkKind, Retriever
 
 DEFAULT_KS = (1, 3, 5)
 UNKNOWN_TICKET_QUERY = "Support for loyalty points in the mobile application."
+# Requests the TaxiFare spec says nothing about. Used only to see whether the retrieval
+# score separates a question the spec can answer from one it cannot.
+OUT_OF_SCOPE_QUERIES = (
+    UNKNOWN_TICKET_QUERY,
+    "The user can change the interface language to French.",
+    "Export the monthly invoice as a PDF file.",
+    "Send a push notification when the driver arrives.",
+    "Reset the password through a link sent by email.",
+    "Show the weather forecast before the user books a ride.",
+    # Same vocabulary as the spec (fare, trip, taxi, API) but a subject it does not cover.
+    "Refund the fare automatically when the driver cancels the trip.",
+    "The taxi fare receipt shows the driver rating and a tip option.",
+    "Users can share a trip with friends through a link.",
+    "The API supports pagination of past fare predictions per user.",
+    "Drivers can accept or decline a trip request within thirty seconds.",
+    "Pay for the trip with a credit card stored in the user profile.",
+    "Prices are shown in euros and converted from dollars at the daily rate.",
+    "Support night surcharges and holiday pricing for the taxi fare.",
+    "Store the user's favourite pickup locations for faster booking.",
+    "Allow the administrator to deactivate a taxi driver account.",
+    "Display the estimated arrival time of the taxi on a map.",
+    "Group bookings of several passengers split the fare equally.",
+    "Rate limiting rejects more than one hundred API requests per minute.",
+    "The mobile application works offline and syncs when the connection returns.",
+)
 
 
 @dataclass(frozen=True)
@@ -40,6 +69,11 @@ def build_cases(tickets: list[Ticket]) -> list[Case]:
     ]
     cases.append(Case("TX-999/AC-999-1", UNKNOWN_TICKET_QUERY, ()))
     return cases
+
+
+def top_score(retriever: Retriever, query: str) -> float:
+    passages = retriever.search(query, k=1, kind=ChunkKind.SPEC)
+    return passages[0].score or 0.0 if passages else 0.0
 
 
 def covers(section: str | None, wanted: str) -> bool:
@@ -70,12 +104,30 @@ class Report:
     abstention: list[dict] = field(default_factory=list)
     rag_context_chars: dict[int, float] = field(default_factory=dict)
     whole_spec_chars: int = 0
+    in_scope_scores: list[float] = field(default_factory=list)
+    out_of_scope_scores: list[float] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         data = asdict(self)
         data["recall"] = {f"recall@{k}": round(v, 3) for k, v in self.recall.items()}
         data["mrr"] = round(self.mrr, 3)
+        data["score_separation"] = self.score_separation()
         return data
+
+    def score_separation(self) -> dict | None:
+        """Whether one score threshold could tell answerable queries from unanswerable ones."""
+        if not self.in_scope_scores or not self.out_of_scope_scores:
+            return None
+        lowest_in = min(self.in_scope_scores)
+        highest_out = max(self.out_of_scope_scores)
+        return {
+            "lowest_in_scope_top_score": round(lowest_in, 3),
+            "highest_out_of_scope_top_score": round(highest_out, 3),
+            "separable": highest_out < lowest_in,
+            "in_scope_below_highest_out_of_scope": sum(
+                1 for score in self.in_scope_scores if score <= highest_out
+            ),
+        }
 
 
 def evaluate(
@@ -105,6 +157,7 @@ def evaluate(
             )
             continue
         scored += 1
+        report.in_scope_scores.append(passages[0].score or 0.0 if passages else 0.0)
         for k in ks:
             totals[k] += recall_at(found, case.expected_sections, k)
             context[k] += sum(len(p.chunk.text) for p in passages[:k])
@@ -113,6 +166,7 @@ def evaluate(
             report.misses.append(
                 {"case": case.case_id, "expected": list(case.expected_sections), "found": found}
             )
+    report.out_of_scope_scores = [top_score(retriever, query) for query in OUT_OF_SCOPE_QUERIES]
     report.cases = scored
     if scored:
         report.recall = {k: totals[k] / scored for k in ks}
@@ -142,6 +196,22 @@ def render(report: Report) -> str:
         lines += [
             f"- {m['case']}: expected {m['expected']}, found {m['found']}" for m in report.misses
         ]
+    separation = report.score_separation()
+    if separation:
+        lines += [
+            "",
+            f"Top retrieval score: lowest for the {len(report.in_scope_scores)} answerable "
+            f"criteria {separation['lowest_in_scope_top_score']}, highest for the "
+            f"{len(report.out_of_scope_scores)} out-of-scope queries "
+            f"{separation['highest_out_of_scope_top_score']}; "
+            + (
+                "a score threshold would separate them."
+                if separation["separable"]
+                else f"{separation['in_scope_below_highest_out_of_scope']} answerable criteria "
+                "score no higher than the best out-of-scope query, so a score threshold "
+                "cannot tell them apart."
+            ),
+        ]
     if report.abstention:
         lines += ["", "Abstention cases (no expected section):"]
         lines += [
@@ -151,13 +221,39 @@ def render(report: Report) -> str:
     return "\n".join(lines)
 
 
+def parse_recall_thresholds(values: list[str]) -> dict[int, float]:
+    thresholds = {}
+    for value in values:
+        k, _, minimum = value.partition("=")
+        thresholds[int(k)] = float(minimum)
+    return thresholds
+
+
+def check_thresholds(
+    report: Report, min_recall: dict[int, float], min_mrr: float | None
+) -> list[str]:
+    """One message per result below its threshold."""
+    failures = []
+    for k, minimum in sorted(min_recall.items()):
+        if k not in report.recall:
+            failures.append(f"recall@{k} was not measured; add --k {k}")
+        elif report.recall[k] < minimum:
+            failures.append(f"recall@{k} {report.recall[k]:.3f} is below {minimum}")
+    if min_mrr is not None and report.mrr < min_mrr:
+        failures.append(f"MRR {report.mrr:.3f} is below {min_mrr}")
+    return failures
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Retrieval evaluation")
     parser.add_argument("--live", action="store_true", help="query the Meilisearch index")
     parser.add_argument("--k", type=int, nargs="+", default=list(DEFAULT_KS))
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--min-recall", nargs="+", default=[], metavar="K=VALUE")
+    parser.add_argument("--min-mrr", type=float)
     args = parser.parse_args(argv)
     ks = tuple(sorted(set(args.k)))
+    min_recall = parse_recall_thresholds(args.min_recall)
 
     from backend.adapters.catalog.tickets import CatalogueTicketSource
     from backend.api.assistant_api.core.config import Settings
@@ -195,7 +291,10 @@ def main(argv: list[str] | None = None) -> int:
         print("No criteria with expected sections to evaluate.", file=sys.stderr)
         return 1
     print(json.dumps(report.to_dict(), indent=2) if args.json else render(report))
-    return 0
+    failures = check_thresholds(report, min_recall, args.min_mrr)
+    for failure in failures:
+        print(f"FAILED: {failure}", file=sys.stderr)
+    return 3 if failures else 0
 
 
 if __name__ == "__main__":
