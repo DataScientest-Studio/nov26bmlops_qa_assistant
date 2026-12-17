@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 from meilisearch.errors import MeilisearchError
@@ -193,6 +195,13 @@ def test_citation_feedback_is_persistent_per_user_and_citation(api):
     assert next(item for item in reopened.feedback(review["id"], "alice")
                 if item.target_type == "citation").my_vote is False
 
+    votes = reopened.feedback_votes()
+    assert sorted((v["target_type"], v["helpful"]) for v in votes) == [
+        ("citation", False), ("citation", True), ("evidence", False), ("evidence", True),
+    ]
+    assert {v["ticket_id"] for v in votes} == {"TX-1"}
+    assert "alice" not in json.dumps(votes) and "bob" not in json.dumps(votes)
+
     report.citations[0].text = "Changed source text."
     report.ticket_assessment.findings[0].explanation = "Updated finding."
     assert api.services.review_store.transition(
@@ -205,6 +214,9 @@ def test_citation_feedback_is_persistent_per_user_and_citation(api):
     ]
     assert api.post(path, json=citation).status_code == 409
     assert api.post(path, json=evidence).status_code == 409
+    assert [(v["target_type"], v["helpful"]) for v in reopened.feedback_votes()] == [
+        ("evidence", True)
+    ]
 
 
 def test_feedback_rejects_unknown_targets_and_invalid_shapes(api):

@@ -64,7 +64,7 @@ quality was measured.
 Dense retrieval also returned passages for the synthetic TX-999 no-reference
 query, for which lexical returned none. In the actual workflow TX-999 is blocked
 as an unknown ticket before retrieval. The three real no-reference tickets
-returned passages with both methods; relevance and abstention were not evaluated.
+returned passages with both methods; abstention was measured for lexical retrieval only (see Abstention).
 Use `make eval-hybrid EVAL_HYBRID_ARGS=--json` for per-case results.
 
 ## Abstention
@@ -72,8 +72,29 @@ Use `make eval-hybrid EVAL_HYBRID_ARGS=--json` for per-case results.
 Raw retrieval does not refuse: TX-109..TX-111 still return passages (top scores
 0.9 to 4.0 live). TX-999 returns none. The review workflow skips specification
 retrieval for tickets with no named sections, so those raw matches are not sent
-to the model. Relevance and abstention quality in the raw retriever remain
-unmeasured.
+to the model.
+
+Measured on 2026-12-17 (`make eval-live` and `make eval`): could one minimum score on
+the top passage separate a query the spec can answer from one it cannot? The answerable
+side is the 31 scored criteria. The unanswerable side is 20 queries written for this
+check (`OUT_OF_SCOPE_QUERIES` in `evaluation/retrieval.py`): 6 on subjects the spec does
+not mention at all and 14 that reuse its vocabulary (fare, trip, taxi, passenger,
+surcharge, API) for features it does not describe.
+
+| Index | Lowest top score, 31 answerable | Highest top score, 20 out of scope | Answerable criteria at or below the best out-of-scope query |
+|---|---|---|---|
+| Live (Meilisearch) | 3.474 | 5.130 | 6 of 31 |
+| Simulated (in memory) | 4.362 | 5.770 | 5 of 31 |
+
+No score threshold separates them. With only the 6 unrelated queries the live scores did
+separate (1.992 against 3.474), which would have suggested a threshold works; the 14
+queries that share the spec's words overturned that. So abstention is not implemented as a
+retrieval score cutoff. It stays with the workflow (no passages for tickets that name no
+section, `blocked` for unknown tickets) and with the model, which can answer `uncertain` or
+raise a question. The 20 queries are my own, not labelled by a second person, and 20 is a
+small sample; the result says a simple cutoff is unreliable here, not that none could
+work. Relevance of the passages returned for answerable criteria is covered by recall and
+MRR above.
 
 ## Exploratory LLM review: TX-101
 
@@ -127,24 +148,96 @@ two different context formats are not a controlled quality comparison.
 The evaluation exits nonzero when citations fail validation. A separate
 synthetic structured-output request through LiteLLM succeeded.
 
+## Model review quality on labelled criteria (live, Groq)
+
+Measured on 2026-12-17 with `make eval-review-quality`. Every one of the 34 catalogue
+criteria has a label in `docs/data/review_dev_set/criterion_labels.csv`: `ambiguous`
+(TX-109, TX-110, TX-111, which name no specification section) or `clear` (the other 31,
+settled by the section the ticket cites). The labels come from the tickets and
+`FUNCTIONAL_SPEC.md` only; they are used for scoring and never sent to a model.
+`reference_cases.csv` is not used. The labels are single-reviewer labels and a second
+team member has not confirmed them.
+
+The model is called directly through Groq (`reasoning_effort` low, temperature 0), so the
+LiteLLM cache, fallback and prompt-injection check were not in the path. Two contexts per
+ticket: **retrieved** (the passages the workflow attaches, at most 800 characters each) and
+**whole spec** (all ten sections in full, one passage each, no retrieval). The prompt was
+not changed.
+
+| Measure | gpt-oss-20b (default), retrieved, 3 runs | gpt-oss-120b, retrieved, 2 runs | gpt-oss-120b, whole spec, 1 run |
+|---|---|---|---|
+| calls that passed validation | 23/33 | 22/22 | 11/11 |
+| ambiguous criteria flagged | 9/9 | 6/6 | 3/3 |
+| clear criteria flagged | 55/57 (0.965) | 60/62 (0.968) | 31/31 (1.000) |
+| findings per valid call | 5.87 | 6.05 | 7.45 |
+| contradiction findings (none labelled) | 24 in 23 calls | 11 in 22 calls | 11 in 11 calls |
+| findings citing a section of the ticket | 0.878 | 0.735 | n/a |
+| avg seconds per call | 17.4 | 14.1 | 23.6 |
+| avg tokens in / out | 1049 / 583 | 1396 / 925 | 2808 / 1032 |
+
+Reading of the table:
+
+- **Ambiguity recall is not informative.** Every ambiguous criterion was flagged in every
+  valid call, but so were 96.5% to 100% of the clear criteria. The review does not separate
+  criteria that need a clarification from criteria that do not.
+- **Manual classification of one run.** For the 46 findings of gpt-oss-20b in run 1
+  (retrieved, valid calls), a finding was labelled *useful* if it points at a gap that
+  neither the criterion nor the specification fills, *answered* if the criterion or the
+  specification states the answer, and *out of scope* if it concerns another ticket or is
+  generic. Result: 6 useful (13%), 26 answered (57%), 14 out of scope (30%). Of the
+  6 useful findings, 3 are the expected questions on TX-109, TX-110 and TX-111 (missing
+  target and percentile, threshold for a significant change, metric and target). Among
+  the 40 findings on TX-101 to TX-106 only 3 were useful.
+- **Contradictions.** None of the 17 contradiction findings of gpt-oss-120b in run 1
+  (both contexts) is a contradiction between a ticket and the specification; each asks a
+  question the specification answers. No contradiction is labelled in the dev set.
+- **Retrieved context against all sections (gpt-oss-120b).** Retrieved context used about
+  half the input tokens (1396 against 2808), was faster per call (14.1 s against 23.6 s),
+  and produced fewer findings (6.05 against 7.45) and fewer contradiction findings per call
+  (0.5 against 1.0). The clear-criteria flag rate was about the same. Quality of the
+  findings was not classified for the whole-spec runs, so this does not show that either
+  context gives better findings, only that retrieval costs less and is not worse on these
+  measures.
+- **Reliability of the default model.** gpt-oss-20b produced a valid result in 23 of 33
+  calls. Six failures were HTTP 400 responses from the provider, and they were the same two
+  tickets in all three runs (TX-105 and TX-108); gpt-oss-120b answered both. Four were
+  citations that did not validate and one a contradiction without specification evidence.
+  Whether the proxy fallback to gpt-oss-120b covers a 400 response was not tested. A first
+  attempt only is counted; the workflow retries once.
+
+Limits: three runs of one model and one run of the second, a single reviewer, a small
+corpus (11 tickets), and a prompt that was not tuned. Seconds are single local runs, not a
+latency benchmark. The first version of this evaluation sent the whole specification as one
+passage; the model then cited indices that did not exist (0 of 11 valid calls with
+gpt-oss-120b), so that variant measured the citation format, not review quality, and its
+results are discarded. The run with gpt-oss-20b used most of its daily token allowance.
+
+Next step this evidence supports: change the review prompt so that a finding is only raised
+when neither the criterion nor the supplied passages answer the question, as a new prompt
+version, and rerun this command to compare the flag rate on clear criteria and the useful
+share on the same labels.
+
 ## Completed
 
 | Item | Status |
 |---|---|
 | Prometheus RAG metrics | implemented: per-search counts, outcomes, latency and returned passages, before workflow selection and validation |
-| Citation feedback | implemented: authenticated helpful/not helpful votes per model-selected evidence passage, persisted per user and review; no quality score calculated |
+| Citation feedback | implemented: authenticated helpful/not helpful votes per model-selected evidence passage, persisted per user and review. `make feedback-report` groups the votes that still match their review by spec section and lists passages voted down; a person decides what to change. The local database holds no votes yet, so the report has only been run on test data, not on real reviewer opinions. |
+| Retrieval quality threshold | `make eval-live` fails (status 3) below recall@3 0.90, recall@5 0.95 or MRR 0.90; the minimums sit just under the measured 0.935, 0.984 and 0.938. The workflow step propagates the failure; checked locally by forcing a miss. |
+| Abstention by retrieval score | measured: no score threshold separates answerable from out-of-scope queries (see Abstention), so none is applied |
 | Hybrid (TEI embeddings) | exploratory live retrieval experiment completed; optional workflow mode |
+| Model review quality on labelled criteria | measured for gpt-oss-20b and gpt-oss-120b on 34 labelled criteria (`make eval-review-quality`); flags almost every criterion, labels need a second reviewer |
 
 ## Configured
 
 | Item | Status |
 |---|---|
-| Recurring retrieval evaluation | workflow configured for pull requests, weekly and manual live retrieval runs; no quality threshold. Scheduled execution has not been verified here. |
+| Recurring retrieval evaluation | workflow configured for pull requests, weekly and manual live retrieval runs, now with the quality minimums above. Neither a scheduled run nor the workflow itself has run on GitHub with these changes; only the command and the pipe logic were checked locally. |
 
 ## Pending
 
 | Item | Status |
 |---|---|
-| LLM-backed review quality (with retrieval vs whole spec) | pending: exploratory runs are not a systematic, human-evaluated comparison |
-| Retrieval relevance and abstention quality | pending: passages can be returned for unrelated or no-reference queries |
+| Useful-finding rate for the whole-spec context and for gpt-oss-120b | pending: manual classification covers one run of gpt-oss-20b only |
+| Second reviewer for the criterion labels and the manual classification | pending |
 | Final evaluation on `reference_cases.csv` | pending |
