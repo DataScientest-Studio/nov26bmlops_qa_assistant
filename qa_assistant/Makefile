@@ -1,6 +1,12 @@
 # Makefile
 
-.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up local-llm-up ingest eval eval-live eval-hybrid eval-review eval-local-llm
+.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up local-llm-up ingest eval eval-live eval-hybrid eval-review eval-review-quality eval-local-llm feedback-report
+
+# A local .env may switch on the model, the index or hybrid retrieval. Commands that need none
+# of them blank those settings (a blank value counts as unset), so they run the same with or
+# without an .env.
+NO_MODEL = PROXY_URL= PROXY_KEY= LLM_REVIEW_ENABLED= RAG_HYBRID_ENABLED=
+NO_INDEX = MEILI_URL= MEILI_KEY= RAG_ENABLED=
 
 # Commit of the inspected checkout, recorded in review reports.
 export SUT_REVISION ?= $(shell git rev-parse HEAD 2>/dev/null)
@@ -28,6 +34,8 @@ help:
 		'   make local-llm-up  Start the optional local Qwen model server' \
 		'   make eval-hybrid   Compare lexical and TEI hybrid retrieval on the dev set' \
 		'   make eval-local-llm  Evaluate the local Qwen model on a dev ticket' \
+		'   make eval-review-quality  Score model reviews against the labelled criteria' \
+		'   make feedback-report  Group reviewer votes by specification section' \
 		'   make down          Stop services (keep volumes)' \
 		'   make build         Build service images' \
 		'   make rebuild       Stop, build, and start services' \
@@ -52,15 +60,23 @@ local-llm-up:
 # Index the specification, the user stories and the existing tests (idempotent).
 # Runs on the host against the published Meilisearch port; needs make rag-up first.
 ingest:
-	MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} uv run python -m backend.api.assistant_api.rag.ingest
+	$(NO_MODEL) MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} uv run python -m backend.api.assistant_api.rag.ingest
 
 # Retrieval evaluation on the dev set (recall@k, MRR). eval is simulated (in memory);
 # eval-live queries the Meilisearch index filled by make ingest.
 eval:
-	SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.retrieval
+	$(NO_MODEL) $(NO_INDEX) SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.retrieval
+
+# Fails (status 3) when a result drops below the minimum set here. The minimums sit just under
+# the measured values (recall@3 0.935, recall@5 0.984, MRR 0.938) so a real regression trips them.
+EVAL_LIVE_MINIMUMS ?= --min-recall 3=0.90 5=0.95 --min-mrr 0.90
 
 eval-live:
-	MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.retrieval --live
+	$(NO_MODEL) MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.retrieval --live $(EVAL_LIVE_MINIMUMS)
+
+# Reviewer votes on cited passages, grouped by specification section (reads the workflow database).
+feedback-report:
+	$(NO_MODEL) $(NO_INDEX) uv run python -m backend.api.assistant_api.evaluation.feedback $(FEEDBACK_REPORT_ARGS)
 
 # Evaluate against the live index and internal TEI without changing running services.
 eval-hybrid:
@@ -72,6 +88,11 @@ eval-hybrid:
 # Compare live review context with the full specification using a local model.
 eval-review:
 	LANGSMITH_TRACING=false LANGSMITH_TRACING_V2=false LANGCHAIN_TRACING_V2=false MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.review $(EVAL_REVIEW_ARGS)
+
+# Score model reviews (retrieved context vs whole spec) against the labelled criteria.
+# Calls the model directly (Groq by default, GROQ_API_KEY from .env) with tracing off.
+eval-review-quality:
+	LANGSMITH_TRACING=false LANGSMITH_TRACING_V2=false LANGCHAIN_TRACING_V2=false PROXY_URL=$${PROXY_URL_HOST:-http://localhost:4000} MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.review_quality $(EVAL_REVIEW_QUALITY_ARGS)
 
 # Evaluate the Docker model directly, without LiteLLM callbacks or persistent reviews.
 eval-local-llm:
