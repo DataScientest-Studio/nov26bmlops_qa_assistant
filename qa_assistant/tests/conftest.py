@@ -1,8 +1,13 @@
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
+# The settings module reads a local .env when it is imported, which happens while the
+# tests are collected, before any fixture runs. Switch that off first so a developer's
+# own .env cannot change the results.
+os.environ["PYTHON_DOTENV_DISABLED"] = "true"
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "frontend"

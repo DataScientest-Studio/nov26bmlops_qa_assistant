@@ -164,3 +164,14 @@ def test_workflow_settings_use_environment_overrides(monkeypatch):
     assert settings.database_path == Path("/data/workflow.sqlite3")
     assert settings.sut_revision == "abc123"
     assert settings.maintainers == frozenset({"alice", "bob"})
+
+
+@pytest.mark.parametrize("variable", ["PROXY_URL", "PROXY_KEY", "MEILI_URL", "MEILI_KEY"])
+def test_blank_connection_variables_count_as_unset(monkeypatch, variable):
+    from backend.api.assistant_api.core.config import Settings
+
+    monkeypatch.setenv(variable, "")
+
+    settings = Settings.from_env()
+
+    assert getattr(settings, variable.lower()) is None
