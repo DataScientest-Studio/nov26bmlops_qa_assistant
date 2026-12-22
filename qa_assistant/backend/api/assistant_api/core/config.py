@@ -29,6 +29,7 @@ class Settings(BaseModel):
     catalogue_path: Path = ASSISTANT_ROOT / "docs" / "data"
     database_path: Path = ASSISTANT_ROOT / ".data" / "workflow.sqlite3"
     sut_revision: str | None = None
+    indexed_ticket_statuses: frozenset[str] = frozenset({"done"})
     maintainers: frozenset[str] = frozenset()
     rag_enabled: bool = False
     rag_hybrid_enabled: bool = False
@@ -91,6 +92,12 @@ class Settings(BaseModel):
                 "catalogue_path": os.getenv("CATALOGUE_PATH") or ASSISTANT_ROOT / "docs" / "data",
                 "database_path": os.getenv("WORKFLOW_DATABASE_PATH") or ASSISTANT_ROOT / ".data" / "workflow.sqlite3",
                 "sut_revision": os.getenv("SUT_REVISION") or None,
+                "indexed_ticket_statuses": frozenset(
+                    part.strip().lower()
+                    for part in os.getenv("INDEXED_TICKET_STATUSES", "done").split(",")
+                    if part.strip()
+                )
+                or frozenset({"done"}),
                 "rag_enabled": os.getenv("RAG_ENABLED", "").strip().lower()
                 in {"1", "true", "yes", "on"},
                 "rag_hybrid_enabled": os.getenv("RAG_HYBRID_ENABLED", "").strip().lower()

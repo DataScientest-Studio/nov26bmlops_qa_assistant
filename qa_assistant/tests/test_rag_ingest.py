@@ -32,6 +32,19 @@ class Setup:
         )
         self.retriever = IndexRetriever(self.index)
 
+    def set_ticket_status(self, ticket_id, status):
+        path = self.settings.catalogue_path / "tabular_data" / "tickets.csv"
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        path.write_text(
+            "".join(
+                line.replace("ready_for_test", status).replace("done", status)
+                if line.startswith(ticket_id + ",")
+                else line
+                for line in lines
+            ),
+            encoding="utf-8",
+        )
+
     def write(self, relative, content, root="sut"):
         path = (self.settings.sut_path.parent / root / relative)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -40,7 +53,9 @@ class Setup:
 
 @pytest.fixture
 def setup(tmp_path):
-    return Setup(tmp_path)
+    prepared = Setup(tmp_path)
+    prepared.set_ticket_status("TX-1", "done")  # TX-2 stays ready_for_test
+    return prepared
 
 
 def test_all_sources_are_indexed(setup):
@@ -48,8 +63,69 @@ def test_all_sources_are_indexed(setup):
 
     assert report.errors == []
     assert report.indexed["spec"] == 2  # sections 1.1 and 2
-    assert report.indexed["story"] == 2 and report.indexed["criterion"] == 3
+    assert report.indexed["story"] == 1 and report.indexed["criterion"] == 2
     assert report.indexed["test"] == 1
+
+
+def test_only_done_tickets_are_indexed(setup):
+    report = setup.ingestor.run()
+
+    stories = setup.retriever.search("limits speed", k=5, kind=ChunkKind.STORY)
+    criteria = setup.retriever.search("basket shop fast", k=5, kind=ChunkKind.CRITERION)
+
+    assert [passage.chunk.ticket_id for passage in stories] == ["TX-1"]
+    assert {passage.chunk.ticket_id for passage in criteria} == {"TX-1"}
+    assert report.notes == ["1 ticket(s) not indexed: status is not done."]
+
+
+def test_a_ticket_that_becomes_done_is_indexed_on_the_next_run(setup):
+    setup.ingestor.run()
+    setup.set_ticket_status("TX-2", "done")
+
+    report = setup.ingestor.run()
+    criteria = setup.retriever.search("basket shop fast", k=5, kind=ChunkKind.CRITERION)
+
+    assert report.errors == [] and report.notes == []
+    assert {passage.chunk.ticket_id for passage in criteria} == {"TX-1", "TX-2"}
+
+
+def test_tickets_that_are_no_longer_done_leave_the_results(setup):
+    setup.ingestor.run()
+    setup.set_ticket_status("TX-1", "ready_for_test")
+
+    report = setup.ingestor.run()
+
+    assert report.retired == 3
+    assert setup.retriever.search("basket shop fast", k=5, kind=ChunkKind.CRITERION) == []
+    assert setup.retriever.search("limits speed", k=5, kind=ChunkKind.STORY) == []
+
+
+def test_old_chunks_of_unfinished_tickets_are_retired(setup):
+    reader = build_reader(setup.settings)
+    tickets = CatalogueTicketSource(setup.settings.catalogue_path, reader).all()
+    csv_path = setup.settings.catalogue_path / "tabular_data" / "tickets.csv"
+    # An index filled before the status rule existed: every ticket, versioned by the file.
+    setup.index.upsert(chunk_stories(
+        tickets,
+        source="tabular_data/tickets.csv",
+        content_hash=content_hash(csv_path.read_text(encoding="utf-8")),
+    ))
+
+    report = setup.ingestor.run()
+    criteria = setup.retriever.search("basket shop fast", k=5, kind=ChunkKind.CRITERION)
+
+    assert report.retired == 5
+    assert {passage.chunk.ticket_id for passage in criteria} == {"TX-1"}
+
+
+def test_edits_to_unfinished_tickets_leave_the_index_untouched(setup):
+    setup.ingestor.run()
+    path = setup.settings.catalogue_path / "tabular_data" / "tickets.csv"
+    path.write_text(path.read_text(encoding="utf-8").replace("fast enough", "quick"), encoding="utf-8")
+
+    report = setup.ingestor.run()
+
+    assert (report.retired, report.deleted, report.errors) == (0, 0, [])
 
 
 def test_running_twice_changes_nothing(setup):
@@ -71,7 +147,7 @@ def test_tickets_are_indexed_from_csv_without_user_stories(setup):
     assert report.errors == []
     assert len(found) == 1
     assert found[0].chunk.source == "tabular_data/tickets.csv"
-    assert found[0].chunk.content_hash == content_hash(csv_path.read_text(encoding="utf-8"))
+    assert len(found[0].chunk.content_hash) == 64
     assert found[0].chunk.spec_sections == ["1.1"]
 
 
@@ -96,7 +172,7 @@ def test_changed_csv_retires_old_ticket_chunks(setup):
     found = setup.retriever.search("cart", k=5, kind=ChunkKind.CRITERION)
 
     assert report.errors == []
-    assert report.retired == 5
+    assert report.retired == 3
     assert len(found) == 2
     assert setup.retriever.search("basket", k=5, kind=ChunkKind.CRITERION) == []
 

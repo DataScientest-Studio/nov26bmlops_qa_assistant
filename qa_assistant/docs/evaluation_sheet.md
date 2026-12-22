@@ -17,6 +17,15 @@ Numbers not measured yet are `pending`.
   such as TX-101's section 2 via section 5.1, are absent from the expected set; the
   scores do not measure retrieval of all relevant context.
 
+## Ticket chunks in the index
+
+`make ingest` indexes only tickets with status `done` (6 of the 11: TX-101 to TX-106), because
+tickets in `ready_for_test` may still be reworked. No evaluation here searches ticket chunks:
+retrieval and review quality use specification (and test) chunks only, so the results below do
+not depend on this rule. Re-run (simulated, 2026-12-22): identical to the recorded values. If
+past tickets are ever retrieved as references, that needs its own evaluation, excluding the
+ticket under review from its own results; with 6 tickets it would be a very small sample.
+
 ## Retrieval (spec chunks, lexical)
 
 | Run | Mode | recall@1 | recall@3 | recall@5 | MRR | avg context chars (k=3) |

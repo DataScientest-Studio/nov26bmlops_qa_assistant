@@ -463,7 +463,7 @@ when a source could not be read.
 | Source | Chunk | Version |
 | --- | --- | --- |
 | `docs/FUNCTIONAL_SPEC.md` | one per numbered section, its own text only | revision number from the document store |
-| `tickets.csv` | one per ticket and one per criterion, wording unchanged | hash of the file |
+| `tickets.csv` (finished tickets only) | one per ticket and one per criterion, wording unchanged | hash of the indexed tickets |
 | `tests/*.py` | one per test, fixture and helper, decorators included | hash of the file; the checkout commit is stored as `sha` |
 
 Rules the ingestion follows:
@@ -471,6 +471,10 @@ Rules the ingestion follows:
 - It reads only through the source allowlist (`build_reader` in
   `workflow/factory.py`). It never walks `docs/data`, and a held-out file or an
   `REF-` identifier in a chunk stops the run (`HeldOutDocument`).
+- Only tickets whose `status` is `done` are indexed (`INDEXED_TICKET_STATUSES`,
+  comma-separated); tickets in other statuses, such as `ready_for_test`, may still
+  change. The run reports how many were left out. Changing the setting, or a finished
+  ticket, flags the previous ticket chunks as not current.
 - An edited source adds new chunks and flags the older ones as not current;
   a deleted document or a removed test file is flagged as deleted. Search
   returns only current, not deleted chunks.
