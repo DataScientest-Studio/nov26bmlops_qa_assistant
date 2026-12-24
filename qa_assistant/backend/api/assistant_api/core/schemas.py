@@ -85,3 +85,50 @@ class HistoryInput(BaseModel):
 class PipelineHistoryState(TypedDict, total=False):
     entry: dict
     history: Annotated[list[dict], add]
+
+
+# Trello trigger: code review, test scenarios and generated tests.
+class ReviewNote(BaseModel):
+    severity: Literal["info", "risk", "blocker"]
+    criterion_id: str | None
+    note: str = Field(min_length=1)
+
+
+class CodeReview(BaseModel):
+    summary: str = Field(min_length=1)
+    notes: list[ReviewNote]
+    questions: list[str]
+
+
+class Scenario(BaseModel):
+    id: str = Field(pattern=r"^S\d+$")
+    criterion_id: str = Field(pattern=r"^AC-\d+-\d+$")
+    title: str = Field(min_length=1)
+    level: Literal["unit", "integration", "e2e"]
+    preconditions: list[str]
+    steps: list[str] = Field(min_length=1)
+    expected: str = Field(min_length=1)
+    basis: str = Field(min_length=1)
+
+
+class ScenarioSet(BaseModel):
+    scenarios: list[Scenario]
+    questions: list[str]
+
+
+class GeneratedTest(BaseModel):
+    scenario_id: str = Field(pattern=r"^S\d+$")
+    criterion_id: str = Field(pattern=r"^AC-\d+-\d+$")
+    code: str = Field(min_length=1)
+
+
+class LeftOutScenario(BaseModel):
+    scenario_id: str = Field(pattern=r"^S\d+$")
+    reason: str = Field(min_length=1)
+
+
+class GeneratedTests(BaseModel):
+    imports: list[str]
+    tests: list[GeneratedTest]
+    left_out: list[LeftOutScenario]
+
