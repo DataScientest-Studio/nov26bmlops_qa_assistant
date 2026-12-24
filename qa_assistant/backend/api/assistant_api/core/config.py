@@ -29,6 +29,7 @@ class Settings(BaseModel):
     catalogue_path: Path = ASSISTANT_ROOT / "docs" / "data"
     database_path: Path = ASSISTANT_ROOT / ".data" / "workflow.sqlite3"
     sut_revision: str | None = None
+    indexed_ticket_statuses: frozenset[str] = frozenset({"done"})
     maintainers: frozenset[str] = frozenset()
     rag_enabled: bool = False
     rag_hybrid_enabled: bool = False
@@ -78,10 +79,10 @@ class Settings(BaseModel):
             {
                 "chat_model": chat_model,
                 "litellm_model": os.getenv("LITELLM_MODEL", os.getenv("CHAT_MODEL", "groq-gpt-oss")),
-                "proxy_url": os.getenv("PROXY_URL"),
-                "proxy_key": os.getenv("PROXY_KEY"),
-                "meili_url": os.getenv("MEILI_URL"),
-                "meili_key": os.getenv("MEILI_KEY"),
+                "proxy_url": os.getenv("PROXY_URL") or None,
+                "proxy_key": os.getenv("PROXY_KEY") or None,
+                "meili_url": os.getenv("MEILI_URL") or None,
+                "meili_key": os.getenv("MEILI_KEY") or None,
                 "meili_index": os.getenv("MEILI_INDEX", "qa_rag"),
                 "redis_url": os.getenv("REDIS_URL"),
                 "embedding_model_name": os.getenv("EMBEDDING_MODEL_NAME", "local-embeddings"),
@@ -91,6 +92,12 @@ class Settings(BaseModel):
                 "catalogue_path": os.getenv("CATALOGUE_PATH") or ASSISTANT_ROOT / "docs" / "data",
                 "database_path": os.getenv("WORKFLOW_DATABASE_PATH") or ASSISTANT_ROOT / ".data" / "workflow.sqlite3",
                 "sut_revision": os.getenv("SUT_REVISION") or None,
+                "indexed_ticket_statuses": frozenset(
+                    part.strip().lower()
+                    for part in os.getenv("INDEXED_TICKET_STATUSES", "done").split(",")
+                    if part.strip()
+                )
+                or frozenset({"done"}),
                 "rag_enabled": os.getenv("RAG_ENABLED", "").strip().lower()
                 in {"1", "true", "yes", "on"},
                 "rag_hybrid_enabled": os.getenv("RAG_HYBRID_ENABLED", "").strip().lower()

@@ -12,7 +12,7 @@ import json
 import logging
 import sys
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -37,6 +37,8 @@ logger = logging.getLogger("qa_assistant.rag")
 
 LEGACY_STORIES_SOURCE = "source_documents/user_stories.md"
 TICKETS_SOURCE = "tabular_data/tickets.csv"
+# Only finished tickets are reference material: the others may still change.
+DEFAULT_INDEXED_STATUSES = frozenset({"done"})
 CODE_KINDS = (ChunkKind.TEST, ChunkKind.FIXTURE, ChunkKind.HELPER)
 
 
@@ -69,7 +71,11 @@ class Ingestor:
         sut_path: Path,
         catalogue_path: Path,
         sut_revision: str | None = None,
+        indexed_ticket_statuses: Iterable[str] = DEFAULT_INDEXED_STATUSES,
     ) -> None:
+        self._indexed_statuses = frozenset(
+            status.strip().lower() for status in indexed_ticket_statuses
+        )
         self._index = index
         self._reader = reader
         self._documents = documents
@@ -119,11 +125,27 @@ class Ingestor:
         report.retired += self._index.retire(SPEC_SOURCE, str(revision.number))
 
     def _stories(self, report: IngestReport) -> None:
-        tickets_csv = self._reader.read_text(self._catalogue_path / TICKETS_SOURCE)
-        digest = content_hash(tickets_csv)
-        chunks = chunk_stories(
-            self._tickets.all(), source=TICKETS_SOURCE, content_hash=digest
+        every_ticket = self._tickets.all()
+        tickets = [
+            ticket
+            for ticket in every_ticket
+            if ticket.status.strip().lower() in self._indexed_statuses
+        ]
+        skipped = len(every_ticket) - len(tickets)
+        if skipped:
+            report.notes.append(
+                f"{skipped} ticket(s) not indexed: status is not "
+                f"{' or '.join(sorted(self._indexed_statuses))}."
+            )
+        # The version follows the indexed tickets only, so a change of the status
+        # policy or of a finished ticket retires the old chunks, and edits to
+        # tickets that are not indexed leave the index untouched.
+        digest = content_hash(
+            json.dumps(
+                [ticket.model_dump() for ticket in tickets], sort_keys=True, ensure_ascii=False
+            )
         )
+        chunks = chunk_stories(tickets, source=TICKETS_SOURCE, content_hash=digest)
         self._write(chunks, report)
         report.retired += self._index.retire(TICKETS_SOURCE, digest[:12])
         # Chunks indexed before tickets.csv became the source are no longer current.
@@ -182,6 +204,7 @@ def main() -> int:
         sut_path=settings.sut_path,
         catalogue_path=settings.catalogue_path,
         sut_revision=settings.sut_revision,
+        indexed_ticket_statuses=settings.indexed_ticket_statuses,
     )
     report = ingestor.run()
     print(json.dumps(report.summary(), indent=2))

@@ -285,6 +285,25 @@ nonzero if either assessment has invalid citations. To select a different
 ticket or local model, use for example
 `make eval-review EVAL_REVIEW_ARGS="--ticket TX-109 --model qwen3-14b-mlx"`.
 
+### Scoring model reviews against labelled criteria
+
+`make eval-review-quality` reviews every catalogue ticket under two contexts
+(the passages the workflow retrieves, and the whole specification as one
+passage), for several runs, and scores the findings against
+`docs/data/review_dev_set/criterion_labels.csv`. Each criterion is labelled
+`clear` (its wording and the cited section settle the behaviour) or `ambiguous`
+(a decision is left open). The labels are used only for scoring: they sit outside
+every folder the assistant can read and are never sent to a model. The command
+needs the services of `make rag-up`, a filled index (`make ingest`) and a provider
+key; it calls Groq directly (`GROQ_API_KEY` from `.env`, tracing off) with
+`openai/gpt-oss-20b` by default. Options go in `EVAL_REVIEW_QUALITY_ARGS`, for
+example `"--model openai/gpt-oss-120b --runs 2 --conditions retrieved --out result.json"`.
+Every run spends provider quota: a full default run is about 66 calls and used most of
+a daily token allowance of a free Groq key. A finding on a `clear` criterion is not
+counted as wrong; it is counted as a flag that a reviewer must read, and the output
+lists the questions for manual classification. The labels are single-reviewer labels
+and need confirmation by a second team member.
+
 ### Experimental Docker local model
 
 The optional `local-llm` profile serves Qwen3.5-4B Q4_K_M with llama.cpp on CPU.
@@ -352,6 +371,15 @@ identities. The returned excerpt is checked against what the model saw; missing
 or changed chunks and an unavailable index produce an error, not a stored-text
 fallback. Reviews created before source indices were saved cannot use this
 lookup.
+
+`make feedback-report` reads the saved votes and groups them by specification section:
+helpful and not helpful counts, sections with at least three votes and a helpful rate
+below 0.5, and the passages voted down with their ticket and criterion
+(`FEEDBACK_REPORT_ARGS="--json --min-votes 5"` changes the output and the minimum). A vote
+counts only while the review still holds the exact citation or finding it was given on, and
+the report does not name voters. It changes nothing: a person reads it and decides whether a
+voted-down passage points at a chunking problem, a wrong retrieval or a case to add to the
+dev set.
 
 The authenticated `GET /reviews/{review_id}/feedback` returns counts and the
 current user's vote for each rated source. To submit a vote, `POST` to the same
@@ -435,7 +463,7 @@ when a source could not be read.
 | Source | Chunk | Version |
 | --- | --- | --- |
 | `docs/FUNCTIONAL_SPEC.md` | one per numbered section, its own text only | revision number from the document store |
-| `tickets.csv` | one per ticket and one per criterion, wording unchanged | hash of the file |
+| `tickets.csv` (finished tickets only) | one per ticket and one per criterion, wording unchanged | hash of the indexed tickets |
 | `tests/*.py` | one per test, fixture and helper, decorators included | hash of the file; the checkout commit is stored as `sha` |
 
 Rules the ingestion follows:
@@ -443,6 +471,10 @@ Rules the ingestion follows:
 - It reads only through the source allowlist (`build_reader` in
   `workflow/factory.py`). It never walks `docs/data`, and a held-out file or an
   `REF-` identifier in a chunk stops the run (`HeldOutDocument`).
+- Only tickets whose `status` is `done` are indexed (`INDEXED_TICKET_STATUSES`,
+  comma-separated); tickets in other statuses, such as `ready_for_test`, may still
+  change. The run reports how many were left out. Changing the setting, or a finished
+  ticket, flags the previous ticket chunks as not current.
 - An edited source adds new chunks and flags the older ones as not current;
   a deleted document or a removed test file is flagged as deleted. Search
   returns only current, not deleted chunks.
@@ -504,8 +536,16 @@ The RAG retrieval evaluation workflow runs on pull requests, every Monday at
 03:17 UTC, and through GitHub Actions' manual trigger. It ingests into a fresh
 Meilisearch service and runs `make eval-live`; results appear in the job summary
 and as an artifact retained for 30 days. Scheduled and manual runs require the
-workflow to be present on the default branch. The job reports measurements but
-does not enforce a recall or MRR threshold or evaluate LLM review quality.
+workflow to be present on the default branch. The job fails when recall@3 drops
+below 0.90, recall@5 below 0.95 or MRR below 0.90 (`EVAL_LIVE_MINIMUMS` in the
+`Makefile`; the measured values are 0.935, 0.984 and 0.938, so the minimums sit just
+under them). The command exits with status 3 and prints each missed minimum. It does
+not evaluate model review quality; `make eval-review-quality` does that and needs a
+provider key, so it is not part of the workflow.
+
+`make ingest`, `make eval`, `make eval-live` and `make feedback-report` blank the model
+and index settings they do not use, so they behave the same with or without a local
+`.env`. The tests ignore a local `.env` for the same reason.
 
 ### Model fallback
 
