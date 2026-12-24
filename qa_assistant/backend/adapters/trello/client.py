@@ -115,6 +115,23 @@ class TrelloClient:
     def add_comment(self, card_id: str, text: str) -> None:
         self._call("POST", f"/cards/{card_id}/actions/comments", json={"text": text})
 
+    def find_card(self, reference: str) -> str:
+        """The id of the card whose id, short link or name (start) is `reference`."""
+        rows = self._call(
+            "GET", f"/boards/{self._board_id}/cards", params={"fields": "name,shortLink"})
+        wanted = reference.strip().lower()
+        hits = [row["id"] for row in rows if wanted in (row["id"], row.get("shortLink", "").lower())
+                or row["name"].lower().startswith(wanted)]
+        if len(hits) != 1:
+            raise TrelloError(f"{len(hits)} cards match {reference!r}; use the card id or short link")
+        return hits[0]
+
+    def comments(self, card_id: str) -> list[str]:
+        """Comment texts, newest first."""
+        rows = self._call(
+            "GET", f"/cards/{card_id}/actions", params={"filter": "commentCard", "limit": 50})
+        return [row["data"]["text"] for row in rows or [] if row.get("data", {}).get("text")]
+
     def webhooks(self, token: str) -> list[dict[str, Any]]:
         return self._call("GET", f"/tokens/{token}/webhooks") or []
 

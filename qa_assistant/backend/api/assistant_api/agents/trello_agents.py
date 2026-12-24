@@ -4,7 +4,7 @@ import json
 from typing import TypeVar
 
 from langchain.agents import create_agent
-from langchain.agents.structured_output import ProviderStrategy
+from langchain.agents.structured_output import ProviderStrategy, StructuredOutputValidationError
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel
@@ -18,6 +18,7 @@ from backend.api.assistant_api.prompts.prompts import (
 from backend.api.assistant_api.store.documents import refuse_held_out
 
 T = TypeVar("T", bound=BaseModel)
+ATTEMPTS = 2  # one repeat after an answer that does not fit the schema
 
 
 class _StructuredStep:
@@ -35,8 +36,16 @@ class _StructuredStep:
         payload = json.dumps(data, ensure_ascii=True)
         refuse_held_out("trello", payload)
         messages = self._prompt.format_messages(payload=payload)
-        response = self._agent.invoke({"messages": messages[1:]})
-        return self._schema.model_validate(response["structured_response"])
+        for attempt in range(ATTEMPTS):
+            try:
+                response = self._agent.invoke({"messages": messages[1:]})
+            except StructuredOutputValidationError:
+                # the model answered in a broken format; a second answer is usually well formed
+                if attempt + 1 == ATTEMPTS:
+                    raise
+                continue
+            return self._schema.model_validate(response["structured_response"])
+        raise AssertionError("unreachable")
 
 
 class LLMCodeReviewer:

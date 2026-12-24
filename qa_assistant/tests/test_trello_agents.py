@@ -68,3 +68,45 @@ def test_held_out_identifiers_are_refused_before_any_model_call():
         LLMCodeReviewer(model(REVIEW, seen)).review(data)
 
     assert seen == []
+
+
+def sequence_model(replies, seen):
+    """A model that answers each request with the next reply."""
+    queue = list(replies)
+
+    def handle(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "t", "object": "chat.completion", "created": 1, "model": "fake",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": json.dumps(queue.pop(0))}}]})
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    return ChatOpenAI(model="fake", base_url="http://local.invalid/v1", api_key="test", http_client=client)
+
+
+def test_stray_items_inside_the_tests_list_are_dropped_and_real_tests_are_kept():
+    spilled = {"imports": [], "tests": [TESTS["tests"][0], "left_out", ":", []]}
+
+    result = LLMTestWriter(model(spilled, [])).write(DATA)
+
+    assert [t.scenario_id for t in result.tests] == ["S1"] and result.left_out == []
+
+
+def test_an_answer_that_breaks_the_format_is_asked_for_once_more():
+    seen = []
+    bad = {**SCENARIOS, "scenarios": [{**SCENARIOS["scenarios"][0], "id": "case one"}]}
+
+    result = LLMScenarioWriter(sequence_model([bad, SCENARIOS], seen)).write(DATA)
+
+    assert len(seen) == 2 and result.scenarios[0].id == "S1"
+
+
+def test_a_second_broken_answer_is_an_error():
+    seen = []
+    bad = {**SCENARIOS, "scenarios": [{**SCENARIOS["scenarios"][0], "id": "case one"}]}
+
+    with pytest.raises(StructuredOutputValidationError):
+        LLMScenarioWriter(sequence_model([bad, bad], seen)).write(DATA)
+
+    assert len(seen) == 2

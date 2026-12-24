@@ -723,8 +723,18 @@ Both model steps receive specification passages found for each criterion (throug
 also receives the code under test (the files the specification names and the Python files the change
 touches, read at the commit of the pull request and shortened to signatures when long). The model must
 write a test for every scenario or give a reason for leaving it out; the reasons appear on the card and
-in the pull request. If the pull request changes no Python source file, the test step stops before any model call and names the files it does change. Without `GITHUB_TOKEN` the generated test file is posted as a card comment instead of
-a pull request.
+in the pull request. If the pull request changes no Python source file, the test step stops before any model call and names the files it does change. Without GitHub write access the generated test file is posted as a card comment instead of a pull
+request, together with the pull request text. A person with write access then opens the pull request
+with their own GitHub login (the GitHub CLI, `gh auth login`), so the assistant needs no write
+credential and no GitHub App:
+
+```bash
+uv run python -m backend.adapters.trello.publish TX-107 --dry-run   # show the plan
+uv run python -m backend.adapters.trello.publish TX-107             # branch, file and pull request
+```
+
+The command reads the newest unpublished tests from the card, uses the login of `gh` in that one process
+(never stored or printed), reuses an existing branch or open pull request, and comments the link on the card.
 
 Configuration (`.env`, see `.env.example`): `TRELLO_ENABLED=true`, `TRELLO_API_KEY`,
 `TRELLO_API_SECRET`, `TRELLO_TOKEN`, `TRELLO_BOARD_ID`, `TRELLO_CALLBACK_URL`, optionally

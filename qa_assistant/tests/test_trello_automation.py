@@ -415,3 +415,62 @@ def test_when_the_push_is_refused_the_written_tests_are_kept_on_the_card_and_the
     assert any("could not be pushed" in text and "def test_month_13_is_refused" in text for text in comments)
     assert "403" in comments[-1] and "no pull request could be opened" in comments[-1]
     assert setup.labels == {"Test_Cases_Generated", "Review_Error"}
+
+
+class SequenceTests:
+    """Writer that returns prepared answers in turn and remembers each request."""
+
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), []
+
+    def write(self, data):
+        self.calls.append(data)
+        return self.answers.pop(0)
+
+
+def generated(code, imports=("import pytest",), left_out=()):
+    from backend.api.assistant_api.core.schemas import GeneratedTest, GeneratedTests, LeftOutScenario
+
+    return GeneratedTests(
+        imports=list(imports),
+        tests=[GeneratedTest(scenario_id="S1", criterion_id="AC-107-1", code=code)],
+        left_out=[LeftOutScenario(scenario_id=a, reason=b) for a, b in left_out])
+
+
+UNDEFINED = "def test_a():\n    flow.ingest.fn(2024, 13, 100)\n"
+DEFINED = "def test_a():\n    flow = type('F', (), {})\n    assert flow\n"
+
+
+def test_names_that_nothing_defines_trigger_one_repair_round(tmp_path):
+    writer = SequenceTests(generated(UNDEFINED), generated(DEFINED))
+    setup = Setup(tmp_path, tests=writer)
+    setup.move()
+
+    assert setup.approve() == "tests_ready"
+
+    assert len(writer.calls) == 2
+    assert "S1 uses flow" in writer.calls[1]["problems_to_fix"][0]
+    assert writer.calls[1]["previous_answer"]["tests"][0]["code"] == UNDEFINED
+    assert "flow = type" in setup.pulls.published[0]["files"]["tests/test_tx_107_scenarios.py"]
+
+
+def test_a_test_that_still_uses_undefined_names_is_left_out_with_the_reason(tmp_path):
+    writer = SequenceTests(generated(UNDEFINED), generated(UNDEFINED))
+    setup = Setup(tmp_path, tests=writer)
+    setup.move()
+
+    assert setup.approve() == "failed"
+
+    comment = setup.board.comments[-1][1]
+    assert "S1: its test uses names that are not imported or defined: flow" in comment
+    assert setup.pulls.published == [] and len(writer.calls) == 2
+
+
+def test_imports_fixtures_builtins_and_local_names_are_not_reported(tmp_path):
+    code = ("def test_a(tmp_path, monkeypatch):\n    data = [len(str(tmp_path))]\n"
+            "    monkeypatch.setenv('A', 'b')\n    assert pd.DataFrame(data) is not None\n")
+    writer = SequenceTests(generated(code, imports=("import pandas as pd", "import pytest")))
+    setup = Setup(tmp_path, tests=writer)
+    setup.move()
+
+    assert setup.approve() == "tests_ready" and len(writer.calls) == 1

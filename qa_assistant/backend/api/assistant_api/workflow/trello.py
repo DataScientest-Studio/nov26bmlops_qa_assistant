@@ -6,6 +6,7 @@ repository only through a pull request that a person reviews.
 """
 
 import ast
+import builtins
 import hashlib
 import logging
 import re
@@ -24,6 +25,7 @@ from backend.api.assistant_api.core.schemas import (
 )
 from backend.api.assistant_api.rag.models import ChunkKind, Retriever
 from backend.api.assistant_api.store.trello import TrelloActionStore
+from backend.api.assistant_api.workflow.trello_publication import Publication, instructions, render
 
 logger = logging.getLogger("qa_assistant.trello")
 
@@ -242,6 +244,51 @@ def _names(tree: ast.AST) -> set[str]:
     return found
 
 
+def _bound_names(tree: ast.AST) -> set[str]:
+    """Names a piece of code creates: imports, definitions, parameters, assignments."""
+    bound: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            bound.add(node.id)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            bound.add(node.name)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            bound.update((a.asname or a.name).split(".")[0] for a in node.names)
+    return bound
+
+
+def unresolved_names(generated: GeneratedTests) -> dict[str, list[str]]:
+    """Per scenario, the names its test uses that nothing imports or defines.
+
+    Models copy helper names from the diff they were shown; such a test fails with a
+    NameError, so it is caught before anything is published. Fixtures are parameters here.
+    """
+    trees = {}
+    for item in generated.tests:
+        try:
+            trees[item.scenario_id] = ast.parse(item.code)
+        except SyntaxError:
+            continue  # reported by validate_tests
+    bound = set(dir(builtins))
+    for line in generated.imports:
+        try:
+            bound |= _bound_names(ast.parse(line))
+        except SyntaxError:
+            continue
+    for tree in trees.values():
+        bound |= _bound_names(tree)
+    missing = {}
+    for sid, tree in trees.items():
+        used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        if used - bound:
+            missing[sid] = sorted(used - bound)
+    return missing
+
+
 def _parse(code: str, what: str) -> ast.Module:
     try:
         return ast.parse(code)
@@ -267,7 +314,10 @@ def validate_tests(
             raise WorkflowError(f"A generated import uses {sorted(bad)[0]!r}, which is not allowed")
         imports.append(line.strip())
     accepted = []
+    unresolved = unresolved_names(generated)
     for item in generated.tests:
+        if item.scenario_id in unresolved and item.scenario_id in approved:
+            continue  # reported below as left out
         if item.scenario_id not in approved or item.criterion_id not in card_text:
             raise WorkflowError(
                 f"A generated test names {item.scenario_id}/{item.criterion_id}, which the "
@@ -283,6 +333,8 @@ def validate_tests(
         accepted.append((item.scenario_id, item.criterion_id, item.code.strip()))
     done = {scenario for scenario, _, _ in accepted}
     reasons = {item.scenario_id: item.reason.strip() for item in generated.left_out}
+    for sid, names in unresolved.items():
+        reasons[sid] = f"its test uses names that are not imported or defined: {', '.join(names)}"
     left_out = [(sid, reasons.get(sid, "the model gave no reason"))
                 for sid in dict.fromkeys(SCENARIO_HEADING.findall(section)) if sid not in done]
     if not accepted:
@@ -355,6 +407,9 @@ class TrelloAutomation:
         """The text shown on the card: our own messages as they are, others by their kind."""
         if isinstance(exc, WorkflowError | TrelloError | GitHubError):
             return str(exc)
+        if type(exc).__name__ == "StructuredOutputValidationError":
+            return ("The model answered twice in a format that could not be read. Add the "
+                    "label again to retry; if it keeps happening, shorten the scenarios")
         if "prompt injection" in str(exc).lower():
             return ("The model gateway rejected the request as a possible prompt injection. Its "
                     "filter matches wording loosely, so ordinary text in the card or the pull "
@@ -483,14 +538,21 @@ class TrelloAutomation:
         sources = self._source_files(pull, passages, f"{section}\n{card_text}")
         if not sources:
             raise WorkflowError(self._no_source_message(pull))
-        generated = self._tests.write({
+        request = {
             "card": {"title": card.name, "description": base},
             "approved_scenarios": section,
             "specification": passages,
             "source_files": sources,
             "pull_request": pull_payload(pull, TEST_DIFF_LIMIT),
             "conftest": conftest,
-        })
+        }
+        generated = self._tests.write(request)
+        if unresolved := unresolved_names(generated):
+            # one repair round: say exactly what is missing and show the previous answer
+            problems = [f"{sid} uses {', '.join(names)}, which is neither imported nor defined"
+                        for sid, names in unresolved.items()]
+            generated = self._tests.write(
+                {**request, "problems_to_fix": problems, "previous_answer": generated.model_dump()})
         tests, imports, left_out = validate_tests(generated, section, card_text)
         ticket = (TICKET_ID.search(card.name) or TICKET_ID.search(base))
         ticket_id = ticket.group(0) if ticket else card.short_link or card.id
@@ -498,26 +560,31 @@ class TrelloAutomation:
         path = f"{self._test_dir}/test_{ticket_id.lower().replace('-', '_')}_scenarios.py"
         content = render_test_file(ticket_id, version, tests, imports)
         skipped = "".join(f"\n- {sid} was left out: {reason}" for sid, reason in left_out)
+        body = self._pull_request_body(ticket_id, approver, card, pull, tests, version, left_out)
+        publication = Publication(
+            pull_url=pull.url, branch=f"qa-assistant/{ticket_id.lower()}-tests", path=path,
+            title=f"test: add scenario tests for {ticket_id}", body=body, content=content)
+        handover = instructions(ticket_id, publication.branch, pull.head_ref)
         if not self._pulls.can_write:
             self._post_tests(
-                card_id, path, content,
-                f"Tests were written for {len(tests)} scenario(s), but GITHUB_TOKEN is not set, "
-                f"so no pull request was opened. Save this as `{path}`; they have not been "
-                f"run.{skipped}")
+                card_id, publication,
+                f"Tests were written for {len(tests)} scenario(s), but the assistant has no GitHub "
+                f"write access, so no pull request was opened. They have not been run.{skipped}\n\n"
+                f"{handover}")
             self._board.update_labels(card_id, add=(TESTS_GENERATED,), remove=(TESTS_GENERATING,))
             return "tests_ready_without_pull_request"
-        body = self._pull_request_body(ticket_id, approver, card, pull, tests, version, left_out)
         try:
             url = self._pulls.publish(
-                pull, branch=f"qa-assistant/{ticket_id.lower()}-tests", files={path: content},
-                title=f"test: add scenario tests for {ticket_id}", body=body)
+                pull, branch=publication.branch, files={path: content},
+                title=publication.title, body=body)
         except GitHubError as exc:
             # writing the tests took minutes: keep them where a person can reach them
             self._post_tests(
-                card_id, path, content,
-                f"Tests were written for {len(tests)} scenario(s) but could not be pushed. "
-                f"Save this as `{path}` if you want to keep them; they have not been run.{skipped}")
-            raise WorkflowError(f"The tests were written but no pull request could be opened: {exc}") from exc
+                card_id, publication,
+                f"Tests were written for {len(tests)} scenario(s) but could not be pushed. They "
+                f"have not been run.{skipped}\n\n{handover}")
+            raise WorkflowError(
+                f"The tests were written but no pull request could be opened: {exc}") from exc
         self._board.add_comment(
             card_id, f"Tests were written for {len(tests)} scenario(s): {url}\nThey have not been "
             f"run by the assistant; the checks on that pull request will run them. A person must "
@@ -525,8 +592,13 @@ class TrelloAutomation:
         self._board.update_labels(card_id, add=(TESTS_GENERATED,), remove=(TESTS_GENERATING,))
         return "tests_ready"
 
-    def _post_tests(self, card_id: str, path: str, content: str, headline: str) -> None:
-        self._board.add_comment(card_id, f"{headline}\n\n```python\n{content[:COMMENT_LIMIT]}\n```")
+    def _post_tests(self, card_id: str, publication: Publication, headline: str) -> None:
+        text = render(headline, publication)
+        if len(text) > COMMENT_LIMIT:  # a cut comment could not be published; say so instead
+            text = (f"{headline}\n\nThe test file is too long for a card comment "
+                    f"({len(publication.content)} characters), so it cannot be published from "
+                    "here. Run the scenarios again with fewer cases.")
+        self._board.add_comment(card_id, text)
 
     @staticmethod
     def _pull_request_body(ticket: str, approver: str, card: Card, pull: PullRequest,
