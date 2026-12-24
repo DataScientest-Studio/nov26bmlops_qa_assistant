@@ -130,6 +130,14 @@ CREATE TABLE IF NOT EXISTS requests (
     document_id TEXT NOT NULL,
     revision INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS trello_actions (
+    action_id TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT,
+    received_at TEXT NOT NULL
+);
 CREATE TRIGGER IF NOT EXISTS revisions_no_update BEFORE UPDATE ON revisions
     BEGIN SELECT RAISE(ABORT, 'revisions are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS revisions_no_delete BEFORE DELETE ON revisions

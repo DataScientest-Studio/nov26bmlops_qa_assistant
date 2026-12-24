@@ -1,6 +1,6 @@
 from operator import add
-from pydantic import BaseModel, Field, field_validator
-from typing import Annotated, Literal, TypedDict
+from pydantic import BaseModel, Field, field_validator, model_validator
+from typing import Annotated, Any, Literal, TypedDict
 
 
 # CodeAnalysisRequest
@@ -85,3 +85,67 @@ class HistoryInput(BaseModel):
 class PipelineHistoryState(TypedDict, total=False):
     entry: dict
     history: Annotated[list[dict], add]
+
+
+# Trello trigger: code review, test scenarios and generated tests.
+class ReviewNote(BaseModel):
+    severity: Literal["info", "risk", "blocker"]
+    criterion_id: str | None
+    note: str = Field(min_length=1)
+
+
+class CodeReview(BaseModel):
+    summary: str = Field(min_length=1)
+    notes: list[ReviewNote]
+    questions: list[str]
+
+
+class Scenario(BaseModel):
+    id: str = Field(pattern=r"^S\d+$")
+    criterion_id: str = Field(pattern=r"^AC-\d+-\d+$")
+    title: str = Field(min_length=1)
+    level: Literal["unit", "integration", "e2e"]
+    preconditions: list[str]
+    steps: list[str] = Field(min_length=1)
+    expected: str = Field(min_length=1)
+    basis: str = Field(min_length=1)
+
+
+class ScenarioSet(BaseModel):
+    scenarios: list[Scenario]
+    questions: list[str]
+
+
+class GeneratedTest(BaseModel):
+    scenario_id: str = Field(pattern=r"^S\d+$")
+    criterion_id: str = Field(pattern=r"^AC-\d+-\d+$")
+    code: str = Field(min_length=1)
+
+
+class LeftOutScenario(BaseModel):
+    scenario_id: str = Field(pattern=r"^S\d+$")
+    reason: str = Field(min_length=1)
+
+
+class GeneratedTests(BaseModel):
+    imports: list[str]
+    tests: list[GeneratedTest]
+    left_out: list[LeftOutScenario]
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_stray_items(cls, data: Any) -> Any:
+        """Models sometimes spill a key into a list ("tests": [{...}, "left_out", ":", []]).
+
+        The advertised schema stays strict; only items that are not objects are dropped, so
+        every real test is kept and a scenario that lost its test is reported as left out.
+        """
+        if not isinstance(data, dict):
+            return data
+        data = {**data}
+        for key in ("tests", "left_out"):
+            if isinstance(data.get(key), list):
+                data[key] = [item for item in data[key] if isinstance(item, dict | BaseModel)]
+        data.setdefault("left_out", [])
+        return data
+

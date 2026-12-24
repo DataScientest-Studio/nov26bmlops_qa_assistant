@@ -21,6 +21,7 @@ from backend.api.assistant_api.routes import (
     monitoring,
     reviews,
     tickets,
+    trello,
 )
 from backend.api.assistant_api.workflow.github_reviews import GitHubReviewWorker, get_github_review_queue
 
@@ -69,3 +70,4 @@ app.include_router(github_webhook.router, tags=["github"])
 app.include_router(reviews.router, tags=["reviews"])
 app.include_router(documents.router, tags=["documents"])
 app.include_router(monitoring.router, tags=["monitoring"])
+app.include_router(trello.router, tags=["trello"])

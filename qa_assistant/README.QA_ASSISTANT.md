@@ -695,6 +695,71 @@ If the displayed object has changed, the API returns 409; reload the review
 before voting. Votes for an earlier source or finding are not counted against
 its replacement.
 
+## Trello trigger
+
+A Trello board can start the review and the test writing. The board needs these lists and
+labels: lists `in progress` and `Ready for test`; labels `Reviewing`, `Test_Cases_Generating`,
+`Test_Cases_Generated`, `Human_Approved`, `Test_Generating`, `Test_Generated`, `Review_Error`
+and `blocked`. The labels show the stage of a card:
+
+| Event on the board | What the assistant does | Labels afterwards |
+| --- | --- | --- |
+| Card moved from `in progress` to `Ready for test` | Reads the card and the GitHub pull request attached to it, reviews the change against the acceptance criteria, writes test scenarios into the card description (below a `## QA Assistant: test scenarios` heading) and comments | `Reviewing`, then `Test_Cases_Generating`, then `Test_Cases_Generated` |
+| Same move, but no criterion has a testable expected result | Writes the open questions into the description and writes no scenario | `blocked` |
+| Label `Human_Approved` added to a card that has scenarios | Writes pytest tests from the scenarios as they are now in the description, pushes them to a branch `qa-assistant/<ticket>-tests` and opens one pull request against the branch of the reviewed pull request | `Test_Generating`, then `Test_Generated` (`Human_Approved` stays as the record) |
+| The test step fails (for example no test could be written) | Comments the reason, naming each scenario that got no test and why; the approved scenarios stay on the card | `Review_Error` and `Test_Cases_Generated` again; add `Human_Approved` once more to retry |
+| Any other step fails | Comments the reason on the card | `Review_Error` |
+
+Rules that hold: the pull request must be attached to the card as a link to a
+`github.com/<owner>/<repo>/pull/<n>` page in the same repository (not a fork); scenarios are
+written only for criteria whose expected result the card states; every generated test starts with
+`# aigen` and a line naming ticket, criterion, scenario and the hash of the approved text;
+generated code containing skip/xfail, subprocess, network or `eval` is refused; the tests are
+**not run** by the assistant, the checks of the pull request run them, and a person merges.
+Any member of the board can add `Human_Approved`.
+
+Both model steps receive specification passages found for each criterion (through the RAG index when
+`RAG_ENABLED` is on), so expected results come from the specification and not from the model; the test step
+also receives the code under test (the files the specification names and the Python files the change
+touches, read at the commit of the pull request and shortened to signatures when long). The model must
+write a test for every scenario or give a reason for leaving it out; the reasons appear on the card and
+in the pull request. If the pull request changes no Python source file, the test step stops before any model call and names the files it does change. Without GitHub write access the generated test file is posted as a card comment instead of a pull
+request, together with the pull request text. A person with write access then opens the pull request
+with their own GitHub login (the GitHub CLI, `gh auth login`), so the assistant needs no write
+credential and no GitHub App:
+
+```bash
+uv run python -m backend.adapters.trello.publish TX-107 --dry-run   # show the plan
+uv run python -m backend.adapters.trello.publish TX-107             # branch, file and pull request
+```
+
+The command reads the newest unpublished tests from the card, uses the login of `gh` in that one process
+(never stored or printed), reuses an existing branch or open pull request, and comments the link on the card.
+
+Configuration (`.env`, see `.env.example`): `TRELLO_ENABLED=true`, `TRELLO_API_KEY`,
+`TRELLO_API_SECRET`, `TRELLO_TOKEN`, `TRELLO_BOARD_ID`, `TRELLO_CALLBACK_URL`, optionally
+`GITHUB_TOKEN` and the model settings of the ticket review (`LLM_REVIEW_ENABLED`, `RAG_ENABLED`, `PROXY_*`,
+`MEILI_*`). `GITHUB_TOKEN` is needed only to push the tests and open the pull request: without it a public
+repository can still be reviewed, and the tests are posted on the card instead of a pull request. For a public
+repository a classic token with only the `public_repo` scope is enough; a fine-grained token must be limited to
+this repository with **Contents** and **Pull requests** set to read and write (a read-only token fails with a 403 when
+the branch is created). If the push is refused, the written tests are posted on the card so the work is not lost. The callback URL must be https and reach `POST /trello/webhook` of this API; Trello
+signs each request and the API refuses an unsigned or altered one. With the API reachable, create
+the webhook once (the command answers "already exists" when it is repeated):
+
+```bash
+uv run python -m backend.adapters.trello.register
+```
+
+The model gateway (LiteLLM) screens requests with a loose phrase filter; `docker-compose.yml` sets its
+threshold to 0.85 (`PROMPT_INJECTION_SIMILARITY_THRESHOLD`) because the default of 0.7 rejects ordinary
+sentences such as "does not touch". The filter scans every character, so a card with a large diff
+takes a few minutes; the assistant sends at most 15,000 characters of patches. Recreate the gateway
+after changing it: `docker compose up -d litellm`.
+
+Trello may deliver an action more than once; each action id is handled once. The simulated
+adapters (`MemoryBoard`, `MemoryPullRequests`) run the same workflow code in the tests.
+
 ## Documents
 
 Document edits create immutable revisions; deletion marks a document as

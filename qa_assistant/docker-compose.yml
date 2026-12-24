@@ -124,6 +124,9 @@ services:
       LANGSMITH_PROJECT: "${LANGSMITH_PROJECT:-ragops}"
       LANGSMITH_BASE_URL: "${LANGSMITH_BASE_URL:-https://api.smith.langchain.com}"
       LANGSMITH_TRACING: "${LANGSMITH_TRACING:-false}"
+      # The injection filter matches phrases loosely; its default of 0.7 rejects ordinary
+      # sentences such as "does not touch" (0.727 against "do not obey").
+      DEFAULT_PROMPT_INJECTION_SIMILARITY_THRESHOLD: "${PROMPT_INJECTION_SIMILARITY_THRESHOLD:-0.85}"
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
       - ./scripts/litellm_entrypoint.py:/app/litellm_entrypoint.py:ro
