@@ -149,6 +149,9 @@ def main() -> int:
     from backend.api.assistant_api.core.config import Settings
     from backend.api.assistant_api.rag.index import MeilisearchIndex
     from backend.api.assistant_api.rag.github_done import sync_from_env
+    from backend.api.assistant_api.rag.trello_done import sync_from_env as sync_trello
+    from backend.adapters.trello.models import TrelloError
+    from backend.api.assistant_api.store.documents import HeldOutDocument
     from backend.api.assistant_api.store.database import Database
     from backend.api.assistant_api.workflow.factory import build_reader
 
@@ -167,14 +170,22 @@ def main() -> int:
         sut_revision=settings.sut_revision,
     )
     report = ingestor.run()
-    if os.getenv("GITHUB_PROJECT_STATUS_FIELD_ID", "").strip():
+    if settings.rag_enabled and settings.github_enabled:
         try:
             valid, invalid = sync_from_env(database)
             report.notes.append(f"GitHub Done issue synchronization: {valid} valid, {invalid} invalid.")
         except (GitHubIssueError, IndexingError, ValueError, OSError) as exc:
             report.errors.append(f"GitHub Done synchronization failed: {type(exc).__name__}")
     else:
-        report.notes.append("GitHub Done issue synchronization skipped: project status field is not configured.")
+        report.notes.append("GitHub Done issue synchronization skipped: integration or RAG is disabled.")
+    if settings.rag_enabled and settings.trello_enabled:
+        try:
+            valid, invalid = sync_trello(database)
+            report.notes.append(f"Trello Done card synchronization: {valid} valid, {invalid} invalid.")
+        except (TrelloError, HeldOutDocument, IndexingError, ValueError, OSError) as exc:
+            report.errors.append(f"Trello Done synchronization failed: {type(exc).__name__}")
+    else:
+        report.notes.append("Trello Done card synchronization skipped: integration or RAG is disabled.")
     print(json.dumps(report.summary(), indent=2))
     return 1 if report.errors else 0
 

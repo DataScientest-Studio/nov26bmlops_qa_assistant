@@ -93,5 +93,7 @@ def build_services(
         on_finished=on_finished,
         retriever=retriever if retriever is not None else build_retriever(settings),
         assessor=assessor,
+        github_done_enabled=settings.github_enabled,
+        trello_done_enabled=settings.trello_enabled,
     )
     return Services(settings, tickets, reviews, review_store, documents)

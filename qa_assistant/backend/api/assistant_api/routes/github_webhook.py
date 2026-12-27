@@ -58,6 +58,8 @@ class ProjectItemEdit(BaseModel):
 
 @router.post("/github/webhook")
 async def github_webhook(request: Request):
+    if os.getenv("GITHUB_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        raise HTTPException(status_code=503, detail="GitHub integration is not enabled")
     secret = os.getenv("GITHUB_WEBHOOK_SECRET")
     status_field_id = os.getenv("GITHUB_PROJECT_STATUS_FIELD_ID")
     if not secret or not secret.strip() or not status_field_id or not status_field_id.strip():

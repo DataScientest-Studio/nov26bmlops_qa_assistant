@@ -201,7 +201,7 @@ The assistant accepts `POST /github/webhook` for an organization-level
 GitHub Projects item event. Set `GITHUB_WEBHOOK_SECRET` to a long random secret
 and `GITHUB_PROJECT_STATUS_FIELD_ID` to the node ID of that project's Status
 field in `qa_assistant/.env`, then rebuild the assistant container. Both are
-required; without them the endpoint responds with 503. The field ID identifies
+required, along with `GITHUB_ENABLED=true`; without them the endpoint responds with 503. The field ID identifies
 one project's field, not a status option ID. Configure the GitHub App described
 below to fetch issues for matching status changes.
 
@@ -296,7 +296,8 @@ values missing from a delivery cannot be inferred.
 #### Automatic GitHub issue reviews
 
 After enabling the model-assisted review prerequisites described below, set
-`GITHUB_REVIEW_ENABLED=true` in `.env` and rebuild the assistant. For matching
+`GITHUB_ENABLED=true`, `GITHUB_REVIEW_ENABLED=true`, and
+`GITHUB_REVIEW_COMMENT_ENABLED=true` in `.env` and rebuild the assistant. For matching
 `Draft` to `Backlog` changes on an existing GitHub Issue, the webhook persists
 the delivery to the workflow SQLite database and responds without waiting for
 GitHub or the model. A background worker fetches and reviews the issue; the
@@ -393,7 +394,8 @@ Review comments include the
 assessment summary, findings, clarification questions, review notes and available
 specification references; they are marked as AI-generated drafts requiring
 human review. Blocked reviews are not posted. Disabling the flag stops pending
-comments from being sent; reenabling it resumes them. Before posting a format
+comments from being sent; automatic review must also be disabled while comments
+are disabled. Before posting a format
 reminder, the worker checks the issue again and skips the comment if the format
 has already been fixed.
 
@@ -697,14 +699,66 @@ its replacement.
 
 ## Trello trigger
 
+A separate ticket review runs when a card moves from `Draft` to `To Do`.
+It reads the card title and description, not a pull request, and posts the
+ticket review as a card comment without changing the description. Set
+`TRELLO_ENABLED=true`, `TRELLO_REVIEW_ENABLED=true`,
+`TRELLO_REVIEW_COMMENT_ENABLED=true`, `RAG_ENABLED=true`, and
+`LLM_REVIEW_ENABLED=true` with the Trello credentials and HTTPS callback.
+The card uses the GitHub ticket format described above, but acceptance criteria can be
+either checkbox items (`- [ ] AC-101-1: ...`) or plain bullets
+(`- AC-101-1: ...`). An invalid card receives a format reminder without a model call,
+then gets `Format_Error` and returns to `Draft`. Remove this format-related label
+manually after fixing the card; later reviews do not remove it automatically.
+
+The board must have `Draft`, `To Do`, and `Done` lists and the labels
+`Reviewing`, `Needs_Answers`, `AI_Approved`, `Review_Error`, and `Format_Error`.
+Model-review state changes replace other GitHub-style workflow labels, but leave
+`Format_Error` for manual removal. A review with questions is commented
+before setting `Needs_Answers` and moving the card back
+to `Draft`; without questions it receives `AI_Approved`. A blocked review gets
+`Review_Error` and returns to `Draft`. Review and comment jobs are persisted;
+if comment delivery is uncertain, inspect the card before retrying. Failed
+label/list updates can be retried without posting another comment:
+
+```bash
+docker compose exec -T assistant python -c \
+  'import sys; from backend.api.assistant_api.workflow.trello_reviews import get_trello_review_queue; print(get_trello_review_queue().retry_update(sys.argv[1]))' \
+  '<trello-action-id>'
+```
+
+Follow Trello webhook, review, comment, label/list update and existing automation
+progress in the assistant logs with `docker compose logs -f assistant`. Progress entries
+include action and card IDs, but not card descriptions or review text. Missing workflow
+labels are identified by `missing_label` in the error log. Required label IDs are checked
+before modifying existing card labels; other Trello errors can still leave partial updates.
+
+When RAG and an integration are enabled, Done tickets from that platform are
+indexed at startup, after board status/list changes, periodically and by
+`make ingest`. GitHub reviews use GitHub Done issues; Trello reviews use
+Trello Done cards. Done card comments are not indexed. Invalid Done cards are
+excluded and receive a format reminder when Trello review comments are enabled.
+The same `Format_Error` label is added to invalid Done cards without moving them.
+Synchronization removes it after the card is valid only if it added the label;
+labels already present or used by ticket review are left for manual removal.
+Existing `RAG_Format_Error` labels are not changed automatically.
+If Trello's response makes label ownership uncertain, the label is not removed
+automatically; check the assistant logs and inspect the card.
+
+**Configuration migration:** Existing installations must explicitly set
+`GITHUB_ENABLED=true` to keep GitHub integration enabled. For automatic review,
+set both the platform's `*_REVIEW_ENABLED=true` and
+`*_REVIEW_COMMENT_ENABLED=true`; review with comments disabled is invalid.
+Existing `TRELLO_ENABLED` continues to control the older Trello trigger below.
+
 A Trello board can start the review and the test writing. The board needs these lists and
-labels: lists `in progress` and `Ready for test`; labels `Reviewing`, `Test_Cases_Generating`,
+labels: lists `In Progress` and `Ready for test`; labels `Reviewing`, `Test_Cases_Generating`,
 `Test_Cases_Generated`, `Human_Approved`, `Test_Generating`, `Test_Generated`, `Review_Error`
 and `blocked`. The labels show the stage of a card:
 
 | Event on the board | What the assistant does | Labels afterwards |
 | --- | --- | --- |
-| Card moved from `in progress` to `Ready for test` | Reads the card and the GitHub pull request attached to it, reviews the change against the acceptance criteria, writes test scenarios into the card description (below a `## QA Assistant: test scenarios` heading) and comments | `Reviewing`, then `Test_Cases_Generating`, then `Test_Cases_Generated` |
+| Card moved from `In Progress` to `Ready for test` | Reads the card and the GitHub pull request attached to it, reviews the change against the acceptance criteria, writes test scenarios into the card description (below a `## QA Assistant: test scenarios` heading) and comments | `Reviewing`, then `Test_Cases_Generating`, then `Test_Cases_Generated` |
 | Same move, but no criterion has a testable expected result | Writes the open questions into the description and writes no scenario | `blocked` |
 | Label `Human_Approved` added to a card that has scenarios | Writes pytest tests from the scenarios as they are now in the description, pushes them to a branch `qa-assistant/<ticket>-tests` and opens one pull request against the branch of the reviewed pull request | `Test_Generating`, then `Test_Generated` (`Human_Approved` stays as the record) |
 | The test step fails (for example no test could be written) | Comments the reason, naming each scenario that got no test and why; the approved scenarios stay on the card | `Review_Error` and `Test_Cases_Generated` again; add `Human_Approved` once more to retry |

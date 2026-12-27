@@ -18,7 +18,7 @@ from backend.api.assistant_api.rag.models import Chunk, ChunkKind, Passage
 
 # Only these fields are searched. The spec references of a story are not among them.
 SEARCHABLE = ("heading", "text", "symbol", "ticket_id", "criterion_id")
-FILTERABLE = ("kind", "source", "version", "ticket_id", "criterion_id", "current", "deleted")
+FILTERABLE = ("kind", "source", "version", "ticket_id", "ticket_platform", "criterion_id", "current", "deleted")
 FILTER_KEYS = frozenset(FILTERABLE) - {"current", "deleted"}
 
 

@@ -364,7 +364,7 @@ class TrelloAutomation:
         test_writer: TestCodeWriter,
         actions: TrelloActionStore,
         spec: SpecSource | None = None,
-        in_progress: str = "in progress",
+        in_progress: str = "In Progress",
         ready_for_test: str = "Ready for test",
         test_dir: str = "tests",
         secrets: Sequence[str] = (),
@@ -389,12 +389,17 @@ class TrelloAutomation:
         if not self.relevant(event):
             return "ignored"
         if not self._actions.claim(event.action_id, event.card_id, event.kind, self._clock()):
+            logger.info("Trello automation duplicate action_id=%s card_id=%s", event.action_id, event.card_id)
             return "duplicate"
+        logger.info("Trello automation started action_id=%s card_id=%s kind=%s",
+                    event.action_id, event.card_id, event.kind)
         with self._lock:
             try:
                 outcome = (self._review(event.card_id) if event.kind == "card_moved"
                            else self._write_tests(event.card_id, event.member))
                 self._actions.finish(event.action_id, "done", outcome)
+                logger.info("Trello automation completed action_id=%s card_id=%s outcome=%s",
+                            event.action_id, event.card_id, outcome)
                 return outcome
             except Exception as exc:  # report on the card; never leave the card half-labelled
                 message = redact(self._explain(exc), self._secrets)[:MESSAGE_LIMIT]
@@ -489,12 +494,14 @@ class TrelloAutomation:
             return "already_running"
         self._board.update_labels(card_id, add=(REVIEWING,), remove=(
             *(label for label in STAGE_LABELS if label != REVIEWING), APPROVED))
+        logger.info("Trello PR review started card_id=%s", card_id)
         pull = self._pull_for(card)
         base, _ = split_section(card.desc)
         context = {"card": {"title": card.name, "description": base}, "pull_request": pull_payload(pull)}
         review = self._reviewer.review(context)
         context["specification"] = self._specification(f"{card.name}\n{base}")
         self._board.update_labels(card_id, add=(SCENARIOS_GENERATING,), remove=(REVIEWING,))
+        logger.info("Trello scenario generation started card_id=%s", card_id)
         result = self._scenarios.write({**context, "code_review": review.model_dump()})
         scenarios = validate_scenarios(f"{card.name}\n{base}", result)
         self._board.set_description(
@@ -531,6 +538,7 @@ class TrelloAutomation:
             raise WorkflowError("The description has no test scenarios to write tests from")
         self._board.update_labels(
             card_id, add=(TESTS_GENERATING,), remove=(SCENARIOS_GENERATED, REVIEW_ERROR))
+        logger.info("Trello test generation started card_id=%s", card_id)
         pull = self._pull_for(card)
         card_text = f"{card.name}\n{base}"
         passages = self._specification(card_text)

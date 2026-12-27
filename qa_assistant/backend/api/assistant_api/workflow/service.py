@@ -4,6 +4,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from pathlib import Path
+from typing import Literal
 
 import requests
 from meilisearch.errors import MeilisearchError
@@ -71,9 +72,12 @@ class ReviewService:
         on_finished: Callable[[ReviewStatus], None] = lambda status: None,
         retriever: Retriever | None = None,
         assessor: Assessor | None = None,
+        github_done_enabled: bool = True,
+        trello_done_enabled: bool = True,
     ):
         self._retriever = retriever
         self._assessor = assessor
+        self._done_enabled = {"github": github_done_enabled, "trello": trello_done_enabled}
         self._tickets = tickets
         self._reviews = reviews
         self._documents = documents
@@ -92,6 +96,7 @@ class ReviewService:
         idempotency_key: str | None = None,
         *,
         ticket: Ticket | None = None,
+        source_platform: Literal["github", "trello"] = "github",
     ) -> tuple[Review, bool]:
         """Run early processing once per idempotency key.
         A review interrupted before reaching a resting state is resumed when the
@@ -119,7 +124,7 @@ class ReviewService:
             )
 
         try:
-            status, reason, report = self._process(ticket_id, issue_number, ticket)
+            status, reason, report = self._process(ticket_id, issue_number, ticket, source_platform)
         except Blocked as exc:
             status, reason = ReviewStatus.BLOCKED, str(exc)
             report = self._blocked_report(ticket_id, issue_number, reason)
@@ -136,7 +141,8 @@ class ReviewService:
         return self._reviews.get(review.id), created
 
     def _process(
-        self, ticket_id: str, issue_number: int | None, ticket: Ticket | None = None
+        self, ticket_id: str, issue_number: int | None, ticket: Ticket | None = None,
+        source_platform: Literal["github", "trello"] = "github",
     ) -> tuple[ReviewStatus, str, Report]:
         if ticket is None:
             try:
@@ -170,7 +176,7 @@ class ReviewService:
         related_tickets: list[RelatedDoneTicket] = []
         assessment = None
         if self._assessor is not None:
-            related_tickets = self._related_done_tickets(ticket, notes)
+            related_tickets = self._related_done_tickets(ticket, notes, source_platform)
             assessment = self._assess(ticket, criteria, spec_hash, notes, related_tickets)
         questions = sum(1 for item in criteria if item.question)
         findings = len(assessment.findings) if assessment else 0
@@ -265,14 +271,16 @@ class ReviewService:
         )
         return assessment
 
-    def _related_done_tickets(self, ticket: Ticket, notes: list[str]) -> list[RelatedDoneTicket]:
-        if self._retriever is None:
+    def _related_done_tickets(
+        self, ticket: Ticket, notes: list[str], platform: Literal["github", "trello"] = "github"
+    ) -> list[RelatedDoneTicket]:
+        if self._retriever is None or not self._done_enabled[platform]:
             return []
-        from backend.api.assistant_api.rag.github_done import GITHUB_SOURCE
-
         query = " ".join([ticket.title, ticket.story, *(criterion.text for criterion in ticket.acceptance_criteria)])
         try:
-            passages = self._retriever.search(query, k=10, kind=ChunkKind.STORY)
+            passages = self._retriever.search(
+                query, k=10, kind=ChunkKind.STORY, filters={"ticket_platform": platform}
+            )
         except (TEIError, IndexingError, MeilisearchError, requests.RequestException, OSError, ValueError) as exc:
             logger.warning("related_ticket_retrieval_failed error_type=%s", type(exc).__name__)
             notes.append("Completed ticket retrieval is unavailable; no historical context was attached.")
@@ -286,8 +294,7 @@ class ReviewService:
                 truncated=len(passage.chunk.text) > EXCERPT_CHARS,
             )
             for passage in passages
-            if passage.chunk.source.startswith(GITHUB_SOURCE)
-            and passage.chunk.ticket_id
+            if passage.chunk.ticket_id
             and passage.chunk.issue_url
             and passage.chunk.ticket_id != ticket.id
         ][:3]

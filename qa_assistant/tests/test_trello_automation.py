@@ -39,7 +39,7 @@ class Setup:
             test_writer=self.tests, actions=self.actions, spec=spec, secrets=("SECRET-TOKEN",))
         self.counter = 0
 
-    def move(self, before="in progress", after="Ready for test"):
+    def move(self, before="In Progress", after="Ready for test"):
         self.counter += 1
         return self.automation.handle(BoardEvent(
             f"m{self.counter}", "card_moved", "c1", "salar", list_before=before, list_after=after))
@@ -86,18 +86,34 @@ def test_the_model_receives_the_card_and_the_diff_as_data(setup):
 
 def test_other_moves_and_other_labels_are_ignored(setup):
     assert setup.move(before="To Do") == "ignored"
+    assert setup.move(before="in progress") == "ignored"
     assert setup.move(after="Done") == "ignored"
     assert setup.approve(label="Reviewing") == "ignored"
     assert setup.board.label_history == [] and setup.reviewer.calls == []
 
 
 def test_a_duplicate_delivery_is_handled_once(setup):
-    event = BoardEvent("same", "card_moved", "c1", "salar", list_before="in progress",
+    event = BoardEvent("same", "card_moved", "c1", "salar", list_before="In Progress",
                        list_after="Ready for test")
 
     assert setup.automation.handle(event) == "scenarios_ready"
     assert setup.automation.handle(event) == "duplicate"
     assert len(setup.reviewer.calls) == 1
+
+
+def test_legacy_automation_logs_start_completion_and_duplicates(setup, caplog):
+    import logging
+
+    event = BoardEvent("same", "card_moved", "c1", "salar", list_before="In Progress",
+                       list_after="Ready for test")
+    with caplog.at_level(logging.INFO, logger="qa_assistant.trello"):
+        setup.automation.handle(event)
+        setup.automation.handle(event)
+    assert "Trello automation started action_id=same card_id=c1" in caplog.text
+    assert "Trello PR review started card_id=c1" in caplog.text
+    assert "Trello scenario generation started card_id=c1" in caplog.text
+    assert "Trello automation completed action_id=same card_id=c1 outcome=scenarios_ready" in caplog.text
+    assert "Trello automation duplicate action_id=same card_id=c1" in caplog.text
 
 
 def test_a_card_without_a_pull_request_gets_an_error_label_and_a_clear_comment(tmp_path):
@@ -135,6 +151,15 @@ def test_a_second_review_replaces_the_section_and_resets_the_labels(setup):
 
     assert setup.card.desc.count(SECTION_TITLE) == 1
     assert setup.labels == {"Test_Cases_Generated"}
+
+
+def test_legacy_automation_preserves_format_error_through_review_and_test_generation(tmp_path):
+    setup = Setup(tmp_path, the_card=card(labels=("Format_Error",)))
+
+    assert setup.move() == "scenarios_ready"
+    assert "Format_Error" in setup.labels
+    assert setup.approve() == "tests_ready"
+    assert "Format_Error" in setup.labels
 
 
 def test_a_card_that_is_already_being_reviewed_is_left_alone(tmp_path):

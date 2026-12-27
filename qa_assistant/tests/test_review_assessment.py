@@ -85,6 +85,7 @@ def test_findings_are_cited_and_trigger_clarification(setup):
 
 
 def test_review_uses_related_done_ticket_as_non_spec_context(setup):
+    setup.settings.github_enabled = True
     issue = GitHubIssue.model_validate({
         "id": "I_done", "number": 42, "title": "TX-99: Basket limits",
         "body": (

@@ -9,6 +9,7 @@ from backend.api.assistant_api.domain.models import AcceptanceCriterion, Ticket
 TICKET_TITLE = re.compile(r"^(TX-\d{1,6}):\s*(\S.*)$")
 HEADING = re.compile(r"^###\s+(.+?)\s*$")
 CRITERION = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+(AC-\d+-\d+):\s*(\S.*)$")
+TRELLO_CRITERION = re.compile(r"^\s*[-*]\s+(?:\[[ xX]\]\s+)?(AC-\d+-\d+):\s*(\S.*)$")
 SECTION = re.compile(r"§\s*(\d+(?:\.\d+)*)")
 URL = re.compile(r"https?://[^\s<>()\[\]]+", re.IGNORECASE)
 HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.IGNORECASE)
@@ -39,11 +40,15 @@ def has_reference_url(text: str) -> bool:
 
 
 def issue_to_ticket(issue: GitHubIssue) -> Ticket:
-    title_match = TICKET_TITLE.fullmatch(issue.title.strip())
+    return parse_ticket(issue.title, issue.body)
+
+
+def parse_ticket(title: str, body: str, *, trello: bool = False) -> Ticket:
+    title_match = TICKET_TITLE.fullmatch(title.strip())
     if title_match is None:
         raise GitHubTicketFormatError("GitHub issue title must start with a TX ticket ID")
     ticket_id, title = title_match.groups()
-    lines = issue.body.splitlines()
+    lines = body.splitlines()
     while lines and not lines[0].strip():
         lines.pop(0)
     if lines and lines[0].startswith("## "):
@@ -75,7 +80,7 @@ def issue_to_ticket(issue: GitHubIssue) -> Ticket:
         elif part == "acceptance criteria":
             if not line.strip():
                 continue
-            match = CRITERION.fullmatch(line)
+            match = (TRELLO_CRITERION if trello else CRITERION).fullmatch(line)
             if match is None:
                 raise GitHubTicketFormatError("GitHub issue contains an invalid acceptance criterion")
             if any(item.id == match.group(1) for item in criteria):
@@ -113,7 +118,7 @@ def issue_to_ticket(issue: GitHubIssue) -> Ticket:
         story="\n".join(story + additional_context + extra_references).strip(),
         module="",
         priority="",
-        status="Backlog",
+        status="To Do" if trello else "Backlog",
         acceptance_criteria=criteria,
         spec_sections=list(dict.fromkeys(sections)),
     )

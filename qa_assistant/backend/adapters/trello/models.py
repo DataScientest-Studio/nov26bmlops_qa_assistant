@@ -8,8 +8,17 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 
+FORMAT_ERROR_LABEL = "Format_Error"
+
+
 class TrelloError(Exception):
     pass
+
+
+class TrelloMissingLabelError(TrelloError):
+    def __init__(self, label: str) -> None:
+        self.label = label
+        super().__init__(f"The board has no label named {label!r}")
 
 
 @dataclass(frozen=True)
@@ -27,6 +36,7 @@ class Card:
     labels: tuple[str, ...]
     attachments: tuple[Attachment, ...]
     short_link: str = ""
+    url: str = ""
 
 
 @dataclass(frozen=True)
@@ -54,6 +64,8 @@ class Board(Protocol):
     def set_description(self, card_id: str, text: str) -> None: ...
 
     def add_comment(self, card_id: str, text: str) -> None: ...
+
+    def move_card(self, card_id: str, list_name: str) -> None: ...
 
 
 def signature(body: bytes, callback_url: str, secret: str) -> str:

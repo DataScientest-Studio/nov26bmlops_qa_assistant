@@ -64,6 +64,34 @@ def test_a_label_missing_on_the_board_is_reported():
         trello.update_labels("c1", add=("Nope",))
 
 
+def test_missing_target_label_does_not_remove_existing_labels():
+    trello, session = client({
+        ("GET", "/cards/c1"): FakeResponse(data=CARD_ROW),
+        ("GET", "/boards/b1/lists"): FakeResponse(data=[]),
+        ("GET", "/boards/b1/labels"): FakeResponse(data=BOARD_LABELS),
+        ("DELETE", "/cards/c1/idLabels/l1"): FakeResponse(data={}),
+    })
+
+    with pytest.raises(TrelloError, match="Needs Answers"):
+        trello.update_labels("c1", add=("Needs Answers",), remove=("Reviewing",))
+
+    assert not [call for call in session.calls if call[0] != "GET"]
+
+
+def test_add_label_if_absent_reports_whether_it_was_added():
+    trello, session = client({
+        ("GET", "/cards/c1"): FakeResponse(data=CARD_ROW),
+        ("GET", "/boards/b1/lists"): FakeResponse(data=[]),
+        ("GET", "/boards/b1/labels"): FakeResponse(data=BOARD_LABELS),
+        ("POST", "/cards/c1/idLabels"): FakeResponse(data={}),
+    })
+
+    assert trello.add_label_if_absent("c1", "Reviewing") is False
+    assert trello.add_label_if_absent("c1", "Test_Cases_Generating") is True
+    writes = [(method, kwargs.get("json")) for method, _, kwargs in session.calls if method != "GET"]
+    assert writes == [("POST", {"value": "l2"})]
+
+
 def test_description_and_comment_are_sent_as_json_bodies():
     trello, session = client({("PUT", "/cards/c1"): FakeResponse(data={}),
                               ("POST", "/cards/c1/actions/comments"): FakeResponse(data={})})

@@ -59,6 +59,26 @@ def test_a_signed_relevant_event_is_accepted_and_handled(received):
     assert [event.card_id for event in recorder.handled] == ["c1"]
 
 
+def test_draft_to_to_do_is_queued_without_legacy_review(received, monkeypatch, caplog):
+    import logging
+    from unittest.mock import Mock
+
+    client, recorder, _ = received
+    queue = Mock()
+    queue.enqueue.return_value = "queued"
+    monkeypatch.setenv("TRELLO_REVIEW_ENABLED", "true")
+    monkeypatch.setattr(route, "get_trello_review_queue", lambda: queue)
+    payload = json.dumps({"action": {"id": "a2", "type": "updateCard", "data": {
+        "card": {"id": "c1"}, "listBefore": {"name": "Draft"},
+        "listAfter": {"name": "To Do"}}}}).encode()
+    with caplog.at_level(logging.INFO, logger="qa_assistant.trello_webhook"):
+        assert post(client, payload).json() == {"status": "accepted"}
+    assert queue.enqueue.call_args.args[0].card_id == "c1"
+    assert recorder.handled == []
+    assert "Trello card list changed action_id=a2 card_id=c1" in caplog.text
+    assert "Trello review queued action_id=a2 card_id=c1 queue_state=queued" in caplog.text
+
+
 def test_an_irrelevant_event_is_acknowledged_and_not_handled(received):
     client, recorder, _ = received
 
@@ -108,6 +128,17 @@ def trello_settings(**overrides):
         rag_enabled=True, meili_url="http://m:7700", meili_key="mk",
         llm_review_enabled=True, proxy_url="http://p:4000", proxy_key="pk")
     return Settings(**{**values, **overrides})
+
+
+def test_trello_list_defaults_and_explicit_override(monkeypatch):
+    monkeypatch.delenv("TRELLO_LIST_IN_PROGRESS", raising=False)
+    monkeypatch.delenv("TRELLO_LIST_READY_FOR_TEST", raising=False)
+    settings = Settings.from_env()
+    assert (settings.trello_list_in_progress, settings.trello_list_ready_for_test) == (
+        "In Progress", "Ready for test",
+    )
+    monkeypatch.setenv("TRELLO_LIST_IN_PROGRESS", "Custom progress")
+    assert Settings.from_env().trello_list_in_progress == "Custom progress"
 
 
 def test_the_trigger_needs_every_credential_before_it_can_be_enabled():

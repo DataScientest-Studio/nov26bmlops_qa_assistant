@@ -138,6 +138,43 @@ CREATE TABLE IF NOT EXISTS trello_actions (
     detail TEXT,
     received_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS trello_review_jobs (
+    action_id TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL,
+    member TEXT NOT NULL,
+    state TEXT NOT NULL,
+    ticket TEXT,
+    review_id TEXT,
+    comment TEXT,
+    outcome TEXT,
+    error_type TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trello_done_sync (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    requested INTEGER NOT NULL,
+    completed INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trello_done_format_warnings (
+    card_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    state TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (card_id, content_hash)
+);
+CREATE TABLE IF NOT EXISTS trello_done_format_labels (
+    card_id TEXT PRIMARY KEY,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'owned', 'uncertain')),
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trello_done_label_ownership (
+    card_id TEXT NOT NULL,
+    label_name TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'owned', 'uncertain')),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (card_id, label_name)
+);
 CREATE TRIGGER IF NOT EXISTS revisions_no_update BEFORE UPDATE ON revisions
     BEGIN SELECT RAISE(ABORT, 'revisions are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS revisions_no_delete BEFORE DELETE ON revisions

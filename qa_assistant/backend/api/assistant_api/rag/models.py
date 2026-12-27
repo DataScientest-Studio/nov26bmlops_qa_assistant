@@ -5,7 +5,7 @@ from collections.abc import Iterable, Mapping
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ChunkKind(StrEnum):
@@ -35,6 +35,7 @@ class Chunk(BaseModel):
     end_line: int | None = None
     text: str
     ticket_id: str | None = None
+    ticket_platform: str | None = None
     issue_url: str | None = None
     criterion_id: str | None = None
     module: str | None = None
@@ -45,6 +46,17 @@ class Chunk(BaseModel):
     fixtures: list[str] = Field(default_factory=list)
     current: bool = True
     deleted: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def infer_legacy_platform(cls, value):
+        if isinstance(value, dict) and not value.get("ticket_platform"):
+            source = value.get("source", "")
+            if source.startswith("github_issue/"):
+                return {**value, "ticket_platform": "github"}
+            if source.startswith("trello_card/"):
+                return {**value, "ticket_platform": "trello"}
+        return value
 
     @property
     def id(self) -> str:

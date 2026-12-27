@@ -8,6 +8,7 @@ from backend.api.assistant_api.observability.http import instrument
 from backend.api.assistant_api.observability.metrics import metrics
 from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.rag.github_done import GitHubDoneWorker
+from backend.api.assistant_api.rag.trello_done import TrelloDoneWorker
 from backend.api.assistant_api.store.database import Database
 from backend.api.assistant_api.routes import (
     analyze,
@@ -24,6 +25,7 @@ from backend.api.assistant_api.routes import (
     trello,
 )
 from backend.api.assistant_api.workflow.github_reviews import GitHubReviewWorker, get_github_review_queue
+from backend.api.assistant_api.workflow.trello_reviews import TrelloReviewWorker, get_trello_review_queue
 
 
 @asynccontextmanager
@@ -31,16 +33,27 @@ async def lifespan(app: FastAPI):
     configure_logging()
     worker = None
     done_worker = None
-    if os.getenv("GITHUB_REVIEW_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+    trello_worker = None
+    trello_done_worker = None
+    settings = Settings.from_env()
+    if settings.github_enabled and settings.rag_enabled and not os.getenv(
+        "GITHUB_PROJECT_STATUS_FIELD_ID", ""
+    ).strip():
+        raise ValueError("GITHUB_ENABLED and RAG_ENABLED require GITHUB_PROJECT_STATUS_FIELD_ID")
+    if settings.github_enabled and settings.github_review_enabled:
         worker = GitHubReviewWorker(get_github_review_queue())
         worker.start()
     if (
-        os.getenv("RAG_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
-        and os.getenv("GITHUB_PROJECT_STATUS_FIELD_ID", "").strip()
+        settings.github_enabled and settings.rag_enabled
     ):
-        settings = Settings.from_env()
         done_worker = GitHubDoneWorker(Database(settings.database_path), settings.database_path)
         done_worker.start()
+    if settings.trello_review_enabled:
+        trello_worker = TrelloReviewWorker(get_trello_review_queue())
+        trello_worker.start()
+    if settings.trello_enabled and settings.rag_enabled:
+        trello_done_worker = TrelloDoneWorker(Database(settings.database_path), settings.database_path)
+        trello_done_worker.start()
     try:
         yield
     finally:
@@ -48,6 +61,10 @@ async def lifespan(app: FastAPI):
             worker.stop()
         if done_worker is not None:
             done_worker.stop()
+        if trello_worker is not None:
+            trello_worker.stop()
+        if trello_done_worker is not None:
+            trello_done_worker.stop()
 
 
 app = FastAPI(
