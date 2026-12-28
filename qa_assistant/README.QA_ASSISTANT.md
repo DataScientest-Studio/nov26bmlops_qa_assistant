@@ -700,8 +700,9 @@ its replacement.
 ## Trello trigger
 
 A separate ticket review runs when a card moves from `Draft` to `To Do`.
-It reads the card title and description, not a pull request, and posts the
-ticket review as a card comment without changing the description. Set
+Cards with the `Refined` label are ignored by this review trigger. Otherwise it
+reads the card title and description, not a pull request, and posts the ticket
+review as a card comment without changing the description. Set
 `TRELLO_ENABLED=true`, `TRELLO_REVIEW_ENABLED=true`,
 `TRELLO_REVIEW_COMMENT_ENABLED=true`, `RAG_ENABLED=true`, and
 `LLM_REVIEW_ENABLED=true` with the Trello credentials and HTTPS callback.
@@ -749,70 +750,67 @@ automatically; check the assistant logs and inspect the card.
 `GITHUB_ENABLED=true` to keep GitHub integration enabled. For automatic review,
 set both the platform's `*_REVIEW_ENABLED=true` and
 `*_REVIEW_COMMENT_ENABLED=true`; review with comments disabled is invalid.
-Existing `TRELLO_ENABLED` continues to control the older Trello trigger below.
+`TRELLO_ENABLED` now controls the manual test-case workflow below. The older
+`In Progress` → `Ready for test` PR-review and test-code workflow is not dispatched.
+The separate `Draft` → `To Do` ticket-review flow remains controlled by
+`TRELLO_REVIEW_ENABLED`.
 
-A Trello board can start the review and the test writing. The board needs these lists and
-labels: lists `In Progress` and `Ready for test`; labels `Reviewing`, `Test_Cases_Generating`,
-`Test_Cases_Generated`, `Human_Approved`, `Test_Generating`, `Test_Generated`, `Review_Error`
-and `blocked`. The labels show the stage of a card:
+### Manual test cases
 
-| Event on the board | What the assistant does | Labels afterwards |
-| --- | --- | --- |
-| Card moved from `In Progress` to `Ready for test` | Reads the card and the GitHub pull request attached to it, reviews the change against the acceptance criteria, writes test scenarios into the card description (below a `## QA Assistant: test scenarios` heading) and comments | `Reviewing`, then `Test_Cases_Generating`, then `Test_Cases_Generated` |
-| Same move, but no criterion has a testable expected result | Writes the open questions into the description and writes no scenario | `blocked` |
-| Label `Human_Approved` added to a card that has scenarios | Writes pytest tests from the scenarios as they are now in the description, pushes them to a branch `qa-assistant/<ticket>-tests` and opens one pull request against the branch of the reviewed pull request | `Test_Generating`, then `Test_Generated` (`Human_Approved` stays as the record) |
-| The test step fails (for example no test could be written) | Comments the reason, naming each scenario that got no test and why; the approved scenarios stay on the card | `Review_Error` and `Test_Cases_Generated` again; add `Human_Approved` once more to retry |
-| Any other step fails | Comments the reason on the card | `Review_Error` |
+The board needs the `Refined`, `TC_Gen_In_Progress`, `TC_Gen_Completed`,
+`Review_Error`, and `blocked` labels. When a card with
+the `Refined` label moves from `To Do` to `In Progress`, the
+assistant parses the card's explicit acceptance criteria and uses only specification
+sections referenced by that card to clarify them; specification-only requirements do not
+create standalone cases. Approved cases already associated with that ticket (including
+explicit ticket links) are used to identify covered criteria. Only uncovered criteria are
+sent for generation. If all criteria are covered, no draft is created, the card receives an
+explanatory comment, and `TC_Gen_Completed` is applied.
 
-Rules that hold: the pull request must be attached to the card as a link to a
-`github.com/<owner>/<repo>/pull/<n>` page in the same repository (not a fork); scenarios are
-written only for criteria whose expected result the card states; every generated test starts with
-`# aigen` and a line naming ticket, criterion, scenario and the hash of the approved text;
-generated code containing skip/xfail, subprocess, network or `eval` is refused; the tests are
-**not run** by the assistant, the checks of the pull request run them, and a person merges.
-Any member of the board can add `Human_Approved`.
+Generated cases must use an exact ticket criterion ID and text and cite the criterion in
+their basis. Invalid cases are excluded; valid cases are retained and Trello receives a
+comment explaining exclusions. If no output case passes validation, `Review_Error` is
+applied. If the writer returns no cases for ambiguous or unsupported criteria, the existing
+`blocked` behavior remains. It does not inspect a pull request, review code, write pytest
+files, or publish a PR. Test cases and generation questions are stored in the shared SQLite
+workflow database (`WORKFLOW_DATABASE_PATH`); the card description is not changed. The card
+receives a short comment with the case count and an instruction to use the Streamlit
+**Test case review** page. Without `Refined`, generation is skipped and the comment explains
+how to retry the transition.
 
-Both model steps receive specification passages found for each criterion (through the RAG index when
-`RAG_ENABLED` is on), so expected results come from the specification and not from the model; the test step
-also receives the code under test (the files the specification names and the Python files the change
-touches, read at the commit of the pull request and shortened to signatures when long). The model must
-write a test for every scenario or give a reason for leaving it out; the reasons appear on the card and
-in the pull request. If the pull request changes no Python source file, the test step stops before any model call and names the files it does change. Without GitHub write access the generated test file is posted as a card comment instead of a pull
-request, together with the pull request text. A person with write access then opens the pull request
-with their own GitHub login (the GitHub CLI, `gh auth login`), so the assistant needs no write
-credential and no GitHub App:
+QA reviews each draft in Streamlit and can save edits or approve it as a new case.
+Streamlit does not provide similar-case checking or ticket-linking actions. The approved-case
+table continues to show ticket IDs already associated with each case. Recent generations
+show the ticket ID and generation time.
+Each saved test case receives a sequential `TC-01`-style ID. The approved-case table
+shows the case ID, title, linked tickets, indexing status, and any indexing error.
+Approval automatically queues Meilisearch indexing; the index status is visible in the
+page and failed indexing can be retried there. Approved cases are included in the lexical
+and TEI hybrid RAG index. Ticket generation uses approved cases associated with the same
+ticket directly from SQLite for coverage and context; pending approved cases are indexed
+before another generation proceeds.
 
-```bash
-uv run python -m backend.adapters.trello.publish TX-107 --dry-run   # show the plan
-uv run python -m backend.adapters.trello.publish TX-107             # branch, file and pull request
-```
+To clear manual test-case data from SQLite and Meilisearch for a fresh test run, start the
+RAG profile and run `make flush-test-cases`. The command asks for the exact confirmation
+`flush`; it removes manual cases, their generation history, links, revisions, ID sequence,
+and `test_case` index documents. Source-code test documents and other RAG data are retained.
 
-The command reads the newest unpublished tests from the card, uses the login of `gh` in that one process
-(never stored or printed), reuses an existing branch or open pull request, and comments the link on the card.
-
-Configuration (`.env`, see `.env.example`): `TRELLO_ENABLED=true`, `TRELLO_API_KEY`,
-`TRELLO_API_SECRET`, `TRELLO_TOKEN`, `TRELLO_BOARD_ID`, `TRELLO_CALLBACK_URL`, optionally
-`GITHUB_TOKEN` and the model settings of the ticket review (`LLM_REVIEW_ENABLED`, `RAG_ENABLED`, `PROXY_*`,
-`MEILI_*`). `GITHUB_TOKEN` is needed only to push the tests and open the pull request: without it a public
-repository can still be reviewed, and the tests are posted on the card instead of a pull request. For a public
-repository a classic token with only the `public_repo` scope is enough; a fine-grained token must be limited to
-this repository with **Contents** and **Pull requests** set to read and write (a read-only token fails with a 403 when
-the branch is created). If the push is refused, the written tests are posted on the card so the work is not lost. The callback URL must be https and reach `POST /trello/webhook` of this API; Trello
-signs each request and the API refuses an unsigned or altered one. With the API reachable, create
-the webhook once (the command answers "already exists" when it is repeated):
+Configuration (`.env`, see `.env.example`): set `TRELLO_ENABLED=true`,
+`TRELLO_API_KEY`, `TRELLO_API_SECRET`, `TRELLO_TOKEN`, `TRELLO_BOARD_ID`,
+`TRELLO_CALLBACK_URL`, and the existing model/RAG settings. This flow requires
+`RAG_ENABLED=true`, `RAG_HYBRID_ENABLED=true`, `TEI_URL`, `MEILI_URL` and `MEILI_KEY`;
+the existing Trello settings validation also requires `LLM_REVIEW_ENABLED=true` and
+`PROXY_URL`/`PROXY_KEY`. A matching Trello move is refused with HTTP 503 until hybrid
+retrieval is enabled. In Docker Compose, TEI_URL is set for the assistant service.
+Register the webhook once after the API is reachable:
 
 ```bash
 uv run python -m backend.adapters.trello.register
 ```
 
-The model gateway (LiteLLM) screens requests with a loose phrase filter; `docker-compose.yml` sets its
-threshold to 0.85 (`PROMPT_INJECTION_SIMILARITY_THRESHOLD`) because the default of 0.7 rejects ordinary
-sentences such as "does not touch". The filter scans every character, so a card with a large diff
-takes a few minutes; the assistant sends at most 15,000 characters of patches. Recreate the gateway
-after changing it: `docker compose up -d litellm`.
-
-Trello may deliver an action more than once; each action id is handled once. The simulated
-adapters (`MemoryBoard`, `MemoryPullRequests`) run the same workflow code in the tests.
+Trello may deliver an action more than once; durable queues deduplicate action IDs and
+avoid automatically repeating uncertain comment writes. The manual workflow is covered
+with the simulated `MemoryBoard` adapter in the tests.
 
 ## Documents
 
@@ -834,6 +832,7 @@ reviews rather than automatically restoring it.
 | `make build`        | Build service images.                                                               |
 | `make up`           | Start services and display their local URLs.                                        |
 | `make rag-up`       | Start Meilisearch, its index setup and the TEI embedding server (`rag` profile).    |
+| `make flush-test-cases` | Clear manual test cases from SQLite and Meilisearch after confirmation.          |
 | `make down`         | Stop and remove the Compose containers and network; retain volumes.                 |
 | `make rebuild`      | Stop, rebuild, and start the services, then display their local URLs.               |
 | `make logs`         | Follow service logs.                                                                |

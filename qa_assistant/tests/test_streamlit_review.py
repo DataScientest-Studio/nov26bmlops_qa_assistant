@@ -61,12 +61,42 @@ SUMMARY = {
     "reviews": {},
 }
 
+CASE = {
+    "case_id": "tc-123",
+    "ticket_id": "TX-107",
+    "status": "draft",
+    "revision": 1,
+    "created_at": "2026-01-01",
+    "index_state": "not_indexed",
+    "index_error_type": None,
+    "case": {
+        "title": "Same source is ingested once",
+        "level": "integration",
+        "criterion_id": "AC-107-2",
+        "criterion": "Repeated ingestion does not duplicate data.",
+        "preconditions": ["A temporary database is configured."],
+        "steps": ["Ingest the same source twice."],
+        "expected": "Only one copy of each row is stored.",
+        "basis": "TX-107 acceptance criterion AC-107-2.",
+    },
+    "questions": [],
+}
+
 
 @pytest.fixture
 def api(monkeypatch):
     def post(url, json, headers, timeout):
         if url.endswith("/login"):
             return Response({"session_id": "alice", "access_token": "token"})
+        if url.endswith("/tc-123/duplicates"):
+            return Response({
+                "case_id": "tc-123",
+                "revision": 1,
+                "pool_version": "pool-v1",
+                "matches": [],
+            })
+        if url.endswith("/tc-123/approve"):
+            return Response({**CASE, "status": "approved"})
         return Response(REVIEW, 201)
 
     def get(url, headers, timeout):
@@ -77,11 +107,24 @@ def api(monkeypatch):
             return Response([])
         if url.endswith("/feedback"):
             return Response([])
+        if url.endswith("/test-cases?status=approved"):
+            return Response([])
+        if url.endswith("/test-cases?status=draft"):
+            return Response([CASE])
+        if url.endswith("/test-cases?status=linked"):
+            return Response([])
+        if url.endswith("/test-cases/generations"):
+            return Response([])
         return Response(SUMMARY)
 
-    mocks = Mock(post=Mock(side_effect=post), get=Mock(side_effect=get))
+    mocks = Mock(
+        post=Mock(side_effect=post),
+        get=Mock(side_effect=get),
+        patch=Mock(return_value=Response(CASE)),
+    )
     monkeypatch.setattr(requests, "post", mocks.post)
     monkeypatch.setattr(requests, "get", mocks.get)
+    monkeypatch.setattr(requests, "patch", mocks.patch)
     return mocks
 
 
@@ -96,10 +139,10 @@ def open_page(page):
 
 
 @pytest.mark.parametrize(("value", "expected"), [
-    (None, ["Ticket review", "Monitoring", "History", "Chat"]),
-    ("false", ["Ticket review", "Monitoring", "History", "Chat"]),
+    (None, ["Ticket review", "Test case review", "Monitoring", "History", "Chat"]),
+    ("false", ["Ticket review", "Test case review", "Monitoring", "History", "Chat"]),
     ("TRUE", [
-        "Ticket review", "Code analysis", "Test generation", "Test explanation",
+        "Ticket review", "Test case review", "Code analysis", "Test generation", "Test explanation",
         "Complete pipeline", "Monitoring", "History", "Chat",
     ]),
 ])
@@ -120,6 +163,133 @@ def test_invalid_legacy_flag_is_reported(api, monkeypatch):
     app.text_input[1].set_value("secure-password")
     next(item for item in app.button if item.label == "Sign in").click().run()
     assert app.error[0].value == "DISPLAY_LEGACY_POC_FEATURES must be true or false."
+
+
+def test_manual_case_review_keeps_edit_and_new_case_actions_without_similarity_flow(api):
+    app = open_page("Test case review")
+    app.selectbox[0].select("tc-123").run()
+    assert any(item.label == "Save edits" for item in app.button)
+    assert any(item.label == "Save as a new case" for item in app.button)
+    assert not any(
+        "similar" in item.label.lower() or "link" in item.label.lower()
+        for item in app.button
+    )
+
+    next(item for item in app.button if item.label == "Save edits").click().run()
+    assert not app.exception
+    assert api.patch.call_args.args[0].endswith("/test-cases/tc-123")
+
+    next(item for item in app.button if item.label == "Save as a new case").click().run()
+    assert not app.exception
+    assert api.post.call_args.kwargs["json"] == {"revision": 1}
+
+
+def test_manual_case_can_be_saved_as_new_without_other_review_actions(api):
+    app = open_page("Test case review")
+    app.selectbox[0].select("tc-123").run()
+
+    next(item for item in app.button if item.label == "Save as a new case").click().run()
+
+    assert not app.exception
+    assert api.post.call_args.kwargs["json"] == {"revision": 1}
+    assert api.post.call_args.args[0].endswith("/tc-123/approve")
+
+
+def test_approval_waits_for_explicit_selection_before_loading_next_draft(api):
+    second_case = deepcopy(CASE)
+    second_case.update(case_id="tc-456", ticket_id="TX-108")
+    second_case["case"] = {**CASE["case"], "title": "Second draft"}
+    approved = False
+    original_post = api.post.side_effect
+    original_get = api.get.side_effect
+
+    def post(url, json, headers, timeout):
+        nonlocal approved
+        response = original_post(url, json, headers, timeout)
+        if url.endswith("/tc-123/approve"):
+            approved = True
+        return response
+
+    def get(url, headers, timeout):
+        if url.endswith("/test-cases?status=draft"):
+            return Response([second_case] if approved else [CASE, second_case])
+        return original_get(url, headers, timeout)
+
+    api.post.side_effect = post
+    api.get.side_effect = get
+    app = open_page("Test case review")
+    app.selectbox[0].select("tc-123").run()
+
+    next(item for item in app.button if item.label == "Save as a new case").click().run()
+
+    assert not app.exception
+    assert any("Case approved as a new case." in item.value for item in app.success)
+    assert app.selectbox[0].value is None
+    assert not any(item.label == "Save as a new case" for item in app.button)
+    app.selectbox[0].select("tc-456").run()
+    assert any(item.label == "Save as a new case" for item in app.button)
+
+
+def test_recent_generations_show_ticket_id_and_readable_timestamp(api):
+    api.get.side_effect = lambda url, headers, timeout: (
+        Response([{
+            "action_id": "action-1",
+            "card_id": "card-1",
+            "ticket_id": "TX-107",
+            "state": "completed",
+            "case_count": 0,
+            "linked_count": 0,
+            "generation_outcome": "already_covered",
+            "comment": "Approved test cases already cover all acceptance criteria.",
+            "created_at": "2026-01-01T12:30:00+00:00",
+            "updated_at": "2026-01-01T12:30:00+00:00",
+            "questions": [],
+        }])
+        if url.endswith("/test-cases/generations")
+        else Response([])
+        if url.endswith("/test-cases?status=approved")
+        or url.endswith("/test-cases?status=linked")
+        else Response([CASE])
+        if url.endswith("/test-cases?status=draft")
+        else Response(SUMMARY)
+    )
+    app = open_page("Test case review")
+
+    assert any(
+        "TX-107" in item.value and "01 Jan 2026, 12:30 UTC" in item.value
+        for item in app.markdown
+    )
+    assert any("all criteria already covered; no new cases" in item.value for item in app.markdown)
+    assert any("Approved test cases already cover" in item.value for item in app.caption)
+
+
+def test_approved_cases_table_has_the_requested_columns(api):
+    approved = {
+        **CASE,
+        "status": "approved",
+        "index_state": "indexed",
+        "linked_tickets": [{"ticket_id": "TX-108"}],
+    }
+
+    def get(url, headers, timeout):
+        if url.endswith("/test-cases?status=approved"):
+            return Response([approved])
+        if url.endswith("/test-cases?status=draft"):
+            return Response([])
+        if url.endswith("/test-cases?status=linked"):
+            return Response([])
+        if url.endswith("/test-cases/generations"):
+            return Response([])
+        return Response(SUMMARY)
+
+    api.get.side_effect = get
+    app = open_page("Test case review")
+
+    assert not app.exception
+    assert list(app.dataframe[0].value.columns) == [
+        "Case ID", "Title", "Linked tickets", "Status", "Index Error",
+    ]
+    assert app.dataframe[0].value.loc[0, "Linked tickets"] == "TX-107, TX-108"
 
 
 def test_review_page_shows_the_question_of_an_ambiguous_ticket(api):

@@ -11,7 +11,7 @@ BASE = "https://t.test/1"
 CARD_ROW = {"id": "c1", "name": "TX-107", "desc": "text", "idList": "L2", "shortLink": "abc",
             "labels": [{"name": "Reviewing"}, {"name": ""}],
             "attachments": [{"name": "PR", "url": "https://github.com/acme/taxi/pull/7"}]}
-BOARD_LABELS = [{"id": "l1", "name": "Reviewing"}, {"id": "l2", "name": "Test_Cases_Generating"}]
+BOARD_LABELS = [{"id": "l1", "name": "Reviewing"}, {"id": "l2", "name": "TC_Gen_In_Progress"}]
 
 
 def client(routes):
@@ -47,7 +47,7 @@ def test_labels_are_added_and_removed_by_name_and_only_when_needed():
         ("DELETE", "/cards/c1/idLabels/l1"): FakeResponse(data={}),
         ("POST", "/cards/c1/idLabels"): FakeResponse(data={})})
 
-    trello.update_labels("c1", add=("Test_Cases_Generating", "Reviewing"), remove=("Reviewing", "Test_Generated"))
+    trello.update_labels("c1", add=("TC_Gen_In_Progress", "Reviewing"), remove=("Reviewing", "Test_Generated"))
 
     writes = [(m, p, k.get("json")) for m, p, k in session.calls if m != "GET"]
     assert writes == [("DELETE", "/cards/c1/idLabels/l1", None),
@@ -87,7 +87,7 @@ def test_add_label_if_absent_reports_whether_it_was_added():
     })
 
     assert trello.add_label_if_absent("c1", "Reviewing") is False
-    assert trello.add_label_if_absent("c1", "Test_Cases_Generating") is True
+    assert trello.add_label_if_absent("c1", "TC_Gen_In_Progress") is True
     writes = [(method, kwargs.get("json")) for method, _, kwargs in session.calls if method != "GET"]
     assert writes == [("POST", {"value": "l2"})]
 
@@ -125,14 +125,14 @@ def test_a_network_failure_becomes_a_trello_error():
 
 
 def test_the_simulated_board_behaves_like_the_live_one():
-    board = MemoryBoard(labels=("Reviewing", "Test_Cases_Generating"))
+    board = MemoryBoard(labels=("Reviewing", "TC_Gen_In_Progress"))
     board.add_card(card(labels=("Reviewing",)))
 
-    board.update_labels("c1", add=("Test_Cases_Generating",), remove=("Reviewing",))
+    board.update_labels("c1", add=("TC_Gen_In_Progress",), remove=("Reviewing",))
     board.set_description("c1", "changed")
     board.add_comment("c1", "note")
 
-    assert board.card("c1").labels == ("Test_Cases_Generating",)
+    assert board.card("c1").labels == ("TC_Gen_In_Progress",)
     assert board.card("c1").desc == "changed" and board.comments == [("c1", "note")]
     with pytest.raises(TrelloError):
         board.update_labels("c1", add=("Unknown",))

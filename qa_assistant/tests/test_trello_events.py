@@ -24,11 +24,11 @@ def test_a_card_move_becomes_an_event():
 def test_an_added_label_becomes_an_event():
     payload = {"action": {"id": "a2", "type": "addLabelToCard",
                           "memberCreator": {"username": "serhat"},
-                          "data": {"card": {"id": "c1"}, "label": {"name": "Human_Approved"}}}}
+                          "data": {"card": {"id": "c1"}, "label": {"name": "Refined"}}}}
 
     event = parse_event(payload)
 
-    assert (event.kind, event.label, event.member) == ("label_added", "Human_Approved", "serhat")
+    assert (event.kind, event.label, event.member) == ("label_added", "Refined", "serhat")
 
 
 def test_other_actions_and_malformed_payloads_are_not_events():

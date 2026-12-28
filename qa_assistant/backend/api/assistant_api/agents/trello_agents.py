@@ -9,9 +9,17 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel
 
-from backend.api.assistant_api.core.schemas import CodeReview, GeneratedTests, ScenarioSet
+from backend.api.assistant_api.core.schemas import (
+    CodeReview,
+    DuplicateCaseMatches,
+    GeneratedTests,
+    ManualTestCaseSet,
+    ScenarioSet,
+)
 from backend.api.assistant_api.prompts.prompts import (
     code_review_prompt,
+    duplicate_case_prompt,
+    manual_test_case_prompt,
     scenario_prompt,
     test_code_prompt,
 )
@@ -61,6 +69,22 @@ class LLMScenarioWriter:
         self._step = _StructuredStep(model, scenario_prompt, ScenarioSet)
 
     def write(self, data: dict) -> ScenarioSet:
+        return self._step.run(data)
+
+
+class LLMManualTestCaseWriter:
+    def __init__(self, model: BaseChatModel) -> None:
+        self._step = _StructuredStep(model, manual_test_case_prompt, ManualTestCaseSet)
+
+    def write(self, data: dict) -> ManualTestCaseSet:
+        return self._step.run(data)
+
+
+class LLMTestCaseDuplicateFinder:
+    def __init__(self, model: BaseChatModel) -> None:
+        self._step = _StructuredStep(model, duplicate_case_prompt, DuplicateCaseMatches)
+
+    def find(self, data: dict) -> DuplicateCaseMatches:
         return self._step.run(data)
 
 

@@ -12,6 +12,7 @@ class ChunkKind(StrEnum):
     SPEC = "spec"  # one numbered section of the functional specification
     STORY = "story"  # one ticket with its acceptance criteria
     CRITERION = "criterion"  # one acceptance criterion, verbatim
+    TEST_CASE = "test_case"  # one human-approved manual test case
     TEST = "test"  # one test function of the system under test
     FIXTURE = "fixture"  # one pytest fixture
     HELPER = "helper"  # other functions and classes of the test files
@@ -36,6 +37,7 @@ class Chunk(BaseModel):
     text: str
     ticket_id: str | None = None
     ticket_platform: str | None = None
+    test_case_id: str | None = None
     issue_url: str | None = None
     criterion_id: str | None = None
     module: str | None = None

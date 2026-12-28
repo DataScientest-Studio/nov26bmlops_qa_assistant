@@ -1,8 +1,7 @@
-"""Trello trigger: a card moved to "Ready for test" is reviewed and gets test scenarios;
-the label Human_Approved starts test writing and opens a pull request.
+"""Legacy PR-based Trello automation, retained but no longer dispatched by the webhook.
 
-Labels show the stage of the card. This code never merges anything: tests reach the
-repository only through a pull request that a person reviews.
+The current Trello webhook starts DB-backed manual test-case generation on To Do -> In
+Progress and never invokes this workflow.
 """
 
 import ast
@@ -30,9 +29,9 @@ from backend.api.assistant_api.workflow.trello_publication import Publication, i
 logger = logging.getLogger("qa_assistant.trello")
 
 REVIEWING = "Reviewing"
-SCENARIOS_GENERATING = "Test_Cases_Generating"
-SCENARIOS_GENERATED = "Test_Cases_Generated"
-APPROVED = "Human_Approved"
+SCENARIOS_GENERATING = "TC_Gen_In_Progress"
+SCENARIOS_GENERATED = "TC_Gen_Completed"
+APPROVED = "Refined"
 TESTS_GENERATING = "Test_Generating"
 TESTS_GENERATED = "Test_Generated"
 REVIEW_ERROR = "Review_Error"
@@ -96,7 +95,7 @@ def split_section(description: str) -> tuple[str, str | None]:
 def render_section(review: CodeReview, scenarios: ScenarioSet, pull: PullRequest) -> str:
     lines = [SECTION_TITLE, "",
              f"Reviewed pull request: {pull.url} at commit `{pull.head_sha[:12]}`.",
-             "Edit anything below if needed, then add the label **Human_Approved** to start "
+             "Edit anything below if needed, then add the label **Refined** to start "
              "writing the tests.", "", "### Review of the pull request", "", review.summary, ""]
     for note in review.notes:
         target = note.criterion_id or "change"

@@ -8,6 +8,7 @@ from streamlit_ui.features import feature_page
 from streamlit_ui.history import history_page
 from streamlit_ui.monitoring import monitoring_page
 from streamlit_ui.reviews import review_page
+from streamlit_ui.test_cases import test_cases_page
 
 st.set_page_config(page_title="Python Test Assistant", page_icon="🐍", layout="wide")
 
@@ -22,7 +23,7 @@ def main():
         st.error("DISPLAY_LEGACY_POC_FEATURES must be true or false.")
         return
 
-    features = ["Ticket review"]
+    features = ["Ticket review", "Test case review"]
     if legacy_features == "true":
         features.extend([
             "Code analysis",
@@ -52,6 +53,8 @@ def main():
         chat_page()
     elif page == "Ticket review":
         review_page()
+    elif page == "Test case review":
+        test_cases_page()
     elif page == "Monitoring":
         monitoring_page()
     else:

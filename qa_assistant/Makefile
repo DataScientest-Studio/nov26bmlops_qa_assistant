@@ -1,6 +1,6 @@
 # Makefile
 
-.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up local-llm-up ingest eval eval-live eval-hybrid eval-review eval-local-llm
+.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up local-llm-up ingest eval eval-live eval-hybrid eval-review eval-local-llm flush-test-cases
 
 # Commit of the inspected checkout, recorded in review reports.
 export SUT_REVISION ?= $(shell git rev-parse HEAD 2>/dev/null)
@@ -28,6 +28,7 @@ help:
 		'   make local-llm-up  Start the optional local Qwen model server' \
 		'   make eval-hybrid   Compare lexical and TEI hybrid retrieval on the dev set' \
 		'   make eval-local-llm  Evaluate the local Qwen model on a dev ticket' \
+		'   make flush-test-cases  Clear manual test cases from SQLite and Meilisearch' \
 		'   make down          Stop services (keep volumes)' \
 		'   make build         Build service images' \
 		'   make rebuild       Stop, build, and start services' \
@@ -53,6 +54,14 @@ local-llm-up:
 # Runs on the host against the published Meilisearch port; needs make rag-up first.
 ingest:
 	MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} uv run python -m backend.api.assistant_api.rag.ingest
+
+# Permanently clear generated manual cases; requires the RAG profile and confirmation.
+flush-test-cases:
+	docker compose run --rm --no-deps \
+		-v "$(CURDIR)/backend/api/assistant_api:/app/backend/api/assistant_api:ro" \
+		-v "$(CURDIR)/backend/adapters:/app/backend/adapters:ro" \
+		assistant \
+		python -m backend.api.assistant_api.workflow.flush_test_cases
 
 # Retrieval evaluation on the dev set (recall@k, MRR). eval is simulated (in memory);
 # eval-live queries the Meilisearch index filled by make ingest.

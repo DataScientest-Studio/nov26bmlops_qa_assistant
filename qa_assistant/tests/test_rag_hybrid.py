@@ -87,6 +87,28 @@ def test_hybrid_respects_source_filter_and_keeps_test_retrieval_lexical():
     assert len(embeddings.calls) == calls
 
 
+def test_hybrid_retrieves_approved_manual_cases_semantically():
+    index = MemoryIndex()
+    index.upsert([
+        Chunk(
+            key="case-1",
+            kind=ChunkKind.TEST_CASE,
+            source="manual_test_case/case-1",
+            version="1",
+            content_hash="hash",
+            text="semantic expected result",
+            test_case_id="case-1",
+        )
+    ])
+    embeddings = FakeEmbeddings()
+    hybrid = HybridRetriever(IndexRetriever(index), index, embeddings)
+
+    results = hybrid.search("different wording", k=1, kind=ChunkKind.TEST_CASE)
+
+    assert [item.chunk.test_case_id for item in results] == ["case-1"]
+    assert len(embeddings.calls) == 2
+
+
 def test_dense_only_results_are_deterministic_and_limited():
     index = MemoryIndex()
     chunks = [spec("1", "semantic one"), spec("2", "semantic two")]
@@ -102,7 +124,7 @@ def test_retrieval_rejects_an_index_change_between_search_and_snapshot():
     lexical = IndexRetriever(index)
 
     class ChangedCorpus:
-        def current_spec_chunks(self):
+        def current_chunks(self, kind):
             return [spec("1", "changed")]
 
     hybrid = HybridRetriever(lexical, ChangedCorpus(), FakeEmbeddings())

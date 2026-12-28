@@ -12,7 +12,7 @@ from backend.api.assistant_api.core.schemas import (
     ScenarioSet,
 )
 
-LABELS = ("Reviewing", "Test_Cases_Generating", "Test_Cases_Generated", "Human_Approved",
+LABELS = ("Reviewing", "TC_Gen_In_Progress", "TC_Gen_Completed", "Refined",
           "Test_Generating", "Test_Generated", "Review_Error", "blocked", "Answers_Provided")
 PULL_URL = "https://github.com/acme/taxi/pull/7"
 DESCRIPTION = (

@@ -1,5 +1,5 @@
 from operator import add
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 from typing import Annotated, Any, Literal, TypedDict
 
 
@@ -114,6 +114,52 @@ class Scenario(BaseModel):
 class ScenarioSet(BaseModel):
     scenarios: list[Scenario]
     questions: list[str]
+
+
+class ManualTestCase(BaseModel):
+    title: str = Field(min_length=1)
+    level: Literal["integration", "e2e"]
+    criterion_id: str | None = None
+    criterion: str = Field(min_length=1)
+    preconditions: list[str]
+    steps: list[str] = Field(min_length=1)
+    expected: str = Field(min_length=1)
+    basis: str = Field(min_length=1)
+
+    @field_validator("title", "criterion", "expected", "basis")
+    @classmethod
+    def require_nonblank_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("criterion_id", mode="before")
+    @classmethod
+    def normalize_criterion_id(cls, value: str | None) -> str | None:
+        return value.strip() or None if isinstance(value, str) else value
+
+    @field_validator("preconditions", "steps")
+    @classmethod
+    def normalize_instructions(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        cleaned = [item.strip() for item in value if item.strip()]
+        if info.field_name == "steps" and not cleaned:
+            raise ValueError("at least one nonblank step is required")
+        return cleaned
+
+
+class ManualTestCaseSet(BaseModel):
+    cases: list[ManualTestCase]
+    questions: list[str]
+
+
+class DuplicateCaseMatch(BaseModel):
+    case_id: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+
+class DuplicateCaseMatches(BaseModel):
+    matches: list[DuplicateCaseMatch]
 
 
 class GeneratedTest(BaseModel):

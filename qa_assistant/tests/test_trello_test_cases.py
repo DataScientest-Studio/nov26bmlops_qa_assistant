@@ -1,0 +1,486 @@
+from pathlib import Path
+
+from backend.adapters.trello.client import MemoryBoard
+from backend.adapters.trello.models import BoardEvent, Card
+from backend.api.assistant_api.core.schemas import (
+    DuplicateCaseMatches,
+    ManualTestCase,
+    ManualTestCaseSet,
+)
+from backend.api.assistant_api.rag.models import Chunk, ChunkKind, Passage
+from backend.api.assistant_api.store.database import Database
+from backend.api.assistant_api.store.manual_test_cases import ManualTestCaseStore
+from backend.api.assistant_api.workflow.trello_test_cases import (
+    BLOCKED_LABEL,
+    ManualTestCasePipeline,
+    REVIEW_ERROR_LABEL,
+    TEST_CASES_GENERATING_LABEL,
+    TEST_CASES_GENERATED_LABEL,
+)
+
+
+AC107_1 = "An invalid month or a limit under 100 fails before anything is downloaded."
+AC107_2 = "Ingesting the same source twice does not duplicate valid or quarantined rows."
+AC107_3 = "Quarantined rows are stored with their reason."
+
+
+def case_for(
+    criterion_id,
+    criterion,
+    *,
+    title="Manual ingestion check",
+    preconditions=None,
+    steps=None,
+    expected="The requirement is met.",
+):
+    return ManualTestCase(
+        title=title,
+        level="integration",
+        criterion_id=criterion_id,
+        criterion=criterion,
+        preconditions=preconditions or ["A temporary SQLite database is configured."],
+        steps=steps or ["Ingest the same source twice."],
+        expected=expected,
+        basis=criterion,
+    )
+
+
+def case():
+    return case_for("AC-107-2", AC107_2, title="Same source is ingested once",
+                    expected="Only one copy of each row remains stored.")
+
+
+class FakeRetriever:
+    def __init__(self, specification=None):
+        self.calls = []
+        self.specification = specification or [Passage(chunk=Chunk(
+            key="spec-3",
+            kind=ChunkKind.SPEC,
+            source="docs/spec.md",
+            version="1",
+            content_hash="hash",
+            section="3",
+            text="- month must be 1 to 12 and limit at least 100.",
+        ))]
+
+    def search(self, query, *, k=5, kind=None, filters=None):
+        self.calls.append((query, kind))
+        return self.specification if kind == ChunkKind.SPEC else []
+
+
+class FakeIndex:
+    def __init__(self):
+        self.chunks = []
+
+    def prepare(self):
+        pass
+
+    def upsert(self, chunks):
+        self.chunks.extend(chunks)
+
+    def retire(self, source, keep_version):
+        return 0
+
+
+class FakeWriter:
+    def __init__(self, result=None):
+        self.data = None
+        self.result = result or ManualTestCaseSet(cases=[case()], questions=[])
+
+    def write(self, data):
+        self.data = data
+        return self.result
+
+
+class FakeDuplicateFinder:
+    def find(self, data):
+        return DuplicateCaseMatches(matches=[])
+
+
+def make_pipeline(
+    tmp_path: Path,
+    board: MemoryBoard,
+    writer: FakeWriter,
+    retriever: FakeRetriever | None = None,
+):
+    database = Database(tmp_path / "workflow.sqlite3")
+    store = ManualTestCaseStore(database)
+    retriever = retriever or FakeRetriever()
+    index = FakeIndex()
+    pipeline = ManualTestCasePipeline(
+        store,
+        board,
+        writer,
+        FakeDuplicateFinder(),
+        retriever,
+        index,
+        in_progress="In Progress",
+        lock_path=tmp_path / "test-cases.lock",
+        hybrid_enabled=True,
+    )
+    return pipeline, store, retriever, index
+
+
+def approve_case(store, approved_case, *, action_id, card_id, ticket_id):
+    store.enqueue(BoardEvent(action_id, "card_moved", card_id, "qa"))
+    store.update_job(action_id, "processing")
+    store.save_generation(action_id, ticket_id, [approved_case], [])
+    draft = next(
+        item for item in store.list_cases("draft")
+        if item["source_action_id"] == action_id
+    )
+    version, _ = store.approved_snapshot()
+    store.record_duplicate_review(
+        draft["case_id"], "qa", draft["revision"], version, []
+    )
+    store.approve(draft["case_id"], "qa", draft["revision"], version)
+    store.update_index_job(draft["case_id"], "indexed")
+    store.update_job(action_id, "completed")
+    return draft
+
+
+FULL_TX107_DESCRIPTION = (
+    "### Acceptance criteria\n"
+    f"- AC-107-1: {AC107_1}\n"
+    f"- AC-107-2: {AC107_2}\n"
+    f"- AC-107-3: {AC107_3}\n"
+    "### Reference\n- §3 Ingestion"
+)
+
+
+def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp_path):
+    board = MemoryBoard(labels=(
+        "Refined", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    card = Card(
+        id="card-1",
+        name="TX-107: Safe ingestion",
+        desc=(
+            "### Acceptance criteria\n"
+            "- AC-107-2: Ingesting the same source twice does not duplicate valid or quarantined rows.\n"
+            "### Reference\n- §3 Ingestion"
+        ),
+        list_name="In Progress",
+        labels=("Refined",),
+        attachments=(),
+    )
+    board.add_card(card)
+    writer = FakeWriter()
+    pipeline, store, retriever, _ = make_pipeline(tmp_path, board, writer)
+    pipeline.enqueue(BoardEvent("action-1", "card_moved", card.id, "qa", "To Do", "In Progress"))
+
+    assert pipeline.run_once() is True
+    assert pipeline.run_once() is True
+    assert pipeline.run_once() is True
+
+    drafts = store.list_cases("draft")
+    assert len(drafts) == 1 and drafts[0]["ticket_id"] == "TX-107"
+    assert "pull request" not in writer.data["ticket"]
+    assert [kind for _, kind in retriever.calls] == [ChunkKind.SPEC]
+    assert writer.data["target_acceptance_criteria"] == [{
+        "id": "AC-107-2",
+        "text": "Ingesting the same source twice does not duplicate valid or quarantined rows.",
+    }]
+    assert len(board.comments) == 1
+    assert "1 manual test case" in board.comments[0][1]
+    assert board.card(card.id).desc == card.desc
+    assert TEST_CASES_GENERATED_LABEL in board.card(card.id).labels
+
+
+def test_rerun_with_every_criterion_approved_creates_no_new_drafts(tmp_path):
+    board = MemoryBoard(labels=(
+        "Refined", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    card = Card(
+        id="card-107",
+        name="TX-107: Ingestion",
+        desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress",
+        labels=("Refined",),
+        attachments=(),
+    )
+    board.add_card(card)
+    writer = FakeWriter()
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, writer)
+    for number, criterion in enumerate((AC107_1, AC107_2, AC107_3), start=1):
+        approve_case(
+            store,
+            case_for(f"AC-107-{number}", criterion),
+            action_id=f"approved-{number}",
+            card_id=card.id,
+            ticket_id="TX-107",
+        )
+    pipeline.enqueue(BoardEvent("rerun-107", "card_moved", card.id, "qa", "To Do", "In Progress"))
+
+    assert pipeline.run_once() is True
+    assert pipeline.run_once() is True
+    assert pipeline.run_once() is True
+
+    assert writer.data is None
+    assert store.list_cases("draft") == []
+    generation = store.list_generations()[0]
+    assert generation["generation_outcome"] == "already_covered"
+    assert generation["case_count"] == 0
+    assert "already cover all acceptance criteria" in board.comments[-1][1]
+    assert TEST_CASES_GENERATED_LABEL in board.card(card.id).labels
+    assert BLOCKED_LABEL not in board.card(card.id).labels
+
+
+def test_generation_uses_linked_approved_cases_and_only_referenced_spec(tmp_path):
+    board = MemoryBoard()
+    card = Card(
+        id="card-107",
+        name="TX-107: Ingestion",
+        desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress",
+        labels=("Refined",),
+        attachments=(),
+    )
+    board.add_card(card)
+    irrelevant = Passage(chunk=Chunk(
+        key="spec-2",
+        kind=ChunkKind.SPEC,
+        source="docs/spec.md",
+        version="1",
+        content_hash="hash-2",
+        section="2",
+        text="- More than 20% invalid rows fails preparation.",
+    ))
+    relevant = Passage(chunk=Chunk(
+        key="spec-3",
+        kind=ChunkKind.SPEC,
+        source="docs/spec.md",
+        version="1",
+        content_hash="hash-3",
+        section="3",
+        text="- month must be 1 to 12 and limit at least 100.",
+    ))
+    retriever = FakeRetriever([irrelevant, relevant])
+    writer = FakeWriter()
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, writer, retriever)
+    linked = approve_case(
+        store,
+        case_for("AC-106-3", AC107_1),
+        action_id="approved-linked",
+        card_id="card-106",
+        ticket_id="TX-106",
+    )
+    with store._database.transaction(write=True) as db:
+        db.execute(
+            "INSERT INTO manual_test_case_links "
+            "(case_id, ticket_id, card_id, linked_by, created_at) VALUES (?, ?, ?, ?, ?)",
+            (linked["case_id"], "TX-107", card.id, "qa", "2026-12-28T00:00:00+00:00"),
+        )
+
+    result = pipeline._generate(card, "TX-107")
+
+    assert [item["id"] for item in writer.data["target_acceptance_criteria"]] == [
+        "AC-107-2", "AC-107-3",
+    ]
+    assert [item["section"] for item in writer.data["specification_passages"]] == ["3"]
+    assert [item["source"] for item in writer.data["approved_test_cases"]] == [
+        f"manual_test_case/{linked['case_id']}",
+    ]
+    assert result.outcome == "generated_with_warnings"
+    assert any("No valid case was generated for AC-107-3" in item for item in result.warnings)
+    assert result.cases == [case()]
+
+
+def test_generated_cases_with_bad_criteria_or_unsupported_details_are_excluded(tmp_path):
+    board = MemoryBoard()
+    card = Card(
+        id="card-107",
+        name="TX-107: Ingestion",
+        desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress",
+        labels=("Refined",),
+        attachments=(),
+    )
+    board.add_card(card)
+    valid = case_for(
+        "AC-107-1",
+        AC107_1,
+        title="Validate inputs before download",
+        preconditions=["month=13 and limit=200"],
+        expected="Ingestion raises ValueError before downloading.",
+    )
+    wrong_criterion = case_for(
+        "AC-107-1",
+        "If more than 20% of rows are quarantined, ingestion fails with ValueError",
+        title="Validate quarantine threshold",
+    )
+    unsupported_message = case_for(
+        "AC-107-1",
+        AC107_1,
+        title="Use an unsupported error message",
+        expected='ValueError("Quarantine threshold exceeded")',
+    )
+    unsupported_limit = case_for(
+        "AC-107-2",
+        AC107_2,
+        title="Store rows from an invalid limit",
+        preconditions=["Use limit=50."],
+        steps=["Ingest the source and inspect the stored rows."],
+        expected="The source key is stored with every row.",
+    )
+    writer = FakeWriter(ManualTestCaseSet(
+        cases=[valid, wrong_criterion, unsupported_message, unsupported_limit],
+        questions=[],
+    ))
+    retriever = FakeRetriever()
+    pipeline, _, _, _ = make_pipeline(tmp_path, board, writer, retriever)
+
+    result = pipeline._generate(card, "TX-107")
+
+    assert result.cases == [valid]
+    assert result.outcome == "generated_with_warnings"
+    assert len(result.warnings) == 4
+    assert any("criterion text does not match" in warning for warning in result.warnings)
+    assert any("Quarantine threshold exceeded" in warning for warning in result.warnings)
+    assert any("limit=50 is below" in warning for warning in result.warnings)
+
+
+def test_no_valid_generated_cases_are_reported_as_validation_failure(tmp_path):
+    board = MemoryBoard()
+    card = Card(
+        id="card-107",
+        name="TX-107: Ingestion",
+        desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress",
+        labels=("Refined",),
+        attachments=(),
+    )
+    board.add_card(card)
+    invalid = case_for(
+        "AC-106-3",
+        "More than 20% invalid rows fails the preparation.",
+        title="Out-of-ticket case",
+    )
+    writer = FakeWriter(ManualTestCaseSet(cases=[invalid], questions=[]))
+    pipeline, _, _, _ = make_pipeline(tmp_path, board, writer)
+
+    result = pipeline._generate(card, "TX-107")
+
+    assert result.cases == []
+    assert result.outcome == "validation_failed"
+    assert result.warnings
+
+
+def test_validation_failure_is_commented_and_sets_review_error(tmp_path):
+    board = MemoryBoard(labels=(
+        "Refined", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    card = Card(
+        id="card-107",
+        name="TX-107: Ingestion",
+        desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress",
+        labels=("Refined",),
+        attachments=(),
+    )
+    board.add_card(card)
+    writer = FakeWriter(ManualTestCaseSet(
+        cases=[case_for("AC-106-3", "More than 20% invalid rows fails preparation.")],
+        questions=[],
+    ))
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, writer)
+    pipeline.enqueue(BoardEvent("invalid-action", "card_moved", card.id, "qa", "To Do", "In Progress"))
+
+    assert pipeline.run_once() is True
+    assert pipeline.run_once() is True
+    assert pipeline.run_once() is True
+
+    assert store.list_cases("draft") == []
+    assert store.list_generations()[0]["generation_outcome"] == "validation_failed"
+    assert "no generated test cases passed ticket-scope validation" in board.comments[0][1]
+    assert REVIEW_ERROR_LABEL in board.card(card.id).labels
+    assert TEST_CASES_GENERATED_LABEL not in board.card(card.id).labels
+    assert BLOCKED_LABEL not in board.card(card.id).labels
+
+
+def test_missing_human_approved_label_skips_generation(tmp_path):
+    board = MemoryBoard(labels=(
+        TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    board.add_card(Card(
+        id="card-2",
+        name="TX-108: Another ticket",
+        desc="Ticket description.",
+        list_name="In Progress",
+        labels=(),
+        attachments=(),
+    ))
+    writer = FakeWriter()
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, writer)
+    pipeline.enqueue(BoardEvent("action-2", "card_moved", "card-2", "qa", "To Do", "In Progress"))
+
+    pipeline.run_once()
+    pipeline.run_once()
+
+    assert store.list_cases("draft") == []
+    assert writer.data is None
+    assert len(board.comments) == 1
+    assert "Refined" in board.comments[0][1]
+
+
+def test_questions_without_cases_are_available_in_generation_history(tmp_path):
+    board = MemoryBoard(labels=(
+        "Refined", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    board.add_card(Card(
+        id="card-4",
+        name="TX-110: Ambiguous response time",
+        desc=(
+            "### Acceptance criteria\n"
+            "- AC-110-1: The API responds quickly.\n"
+            "### Reference\n- §3"
+        ),
+        list_name="In Progress",
+        labels=("Refined",),
+        attachments=(),
+    ))
+    writer = FakeWriter(ManualTestCaseSet(
+        cases=[], questions=["What response time is required?"]
+    ))
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, writer)
+    pipeline.enqueue(BoardEvent("action-4", "card_moved", "card-4", "qa", "To Do", "In Progress"))
+
+    pipeline.run_once()
+    pipeline.run_once()
+    pipeline.run_once()
+
+    generation = store.list_generations()[0]
+    assert generation["case_count"] == 0
+    assert generation["questions"] == ["What response time is required?"]
+    assert "no manual test cases" in board.comments[0][1]
+    assert TEST_CASES_GENERATED_LABEL not in board.card("card-4").labels
+    assert BLOCKED_LABEL in board.card("card-4").labels
+
+
+def test_approval_indexes_a_searchable_test_case_chunk(tmp_path):
+    board = MemoryBoard()
+    writer = FakeWriter()
+    pipeline, store, _, index = make_pipeline(tmp_path, board, writer)
+    event = BoardEvent("action-3", "card_moved", "card-3", "qa")
+    store.enqueue(event)
+    store.update_job(event.action_id, "processing")
+    store.save_generation(event.action_id, "TX-109", [case()], [])
+    store.update_job(event.action_id, "completed")
+    draft = store.list_cases("draft")[0]
+    pool_version, _ = store.approved_snapshot()
+    store.record_duplicate_review(
+        draft["case_id"], "qa", draft["revision"], pool_version, []
+    )
+    store.approve(draft["case_id"], "qa", draft["revision"], pool_version)
+
+    assert pipeline.run_once() is True
+
+    assert len(index.chunks) == 1
+    assert index.chunks[0].kind == ChunkKind.TEST_CASE
+    assert index.chunks[0].test_case_id == draft["case_id"]
+    assert store.get_case(draft["case_id"])["index_state"] == "indexed"
