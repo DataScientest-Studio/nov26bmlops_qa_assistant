@@ -71,7 +71,13 @@ make coverage    # same, with branch coverage of services/
 
 These commands test TaxiFare only. The QA Assistant has a separate Python 3.13
 environment and test suite; see [its testing instructions](qa_assistant/README.md#testing).
-CI runs both suites independently.
+CI runs both suites independently. On pushes and pull requests,
+`.github/workflows/test.yml` runs all TaxiFare tests under the root `tests/`
+directory, including the QA Assistant's generated tests when they are published
+there. The workflow must exist in the repository and branch targeted by the
+generated test PR. It validates the Compose configuration but does not start the
+platform; the existing end-to-end tests skip when the platform is unavailable.
+Other tests must mock external services or start their own dependencies.
 
 Baseline of the shipped suite (`v1.0`): 4 unit tests pass, 2 end-to-end tests are skipped without the platform, and branch coverage of `services/` is **43%** (`prediction_api` 60%, `flow` 40%, `taxi_validation` 67%, `bootstrap` and `init_bucket` 0%).
 
