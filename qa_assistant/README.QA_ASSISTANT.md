@@ -10,6 +10,10 @@ optimal, the pipeline generates and explains tests; otherwise, it returns the
 analysis only. Model responses may vary and generated code should be reviewed
 before use.
 
+See the [use-case catalogue](./docs/use-cases.md) and
+[component diagram](./docs/architecture.md) for an overview of the workflows
+and their supporting services.
+
 ## Project structure
 
 The active application is organized as follows (individual route, agent, UI,
