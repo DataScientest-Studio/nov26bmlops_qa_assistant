@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
@@ -49,6 +49,7 @@ class Settings(BaseModel):
     rag_enabled: bool = False
     rag_hybrid_enabled: bool = False
     llm_review_enabled: bool = False
+    ticket_review_prompt_version: Literal["v1", "v2", "v3"] = "v3"
 
     @field_validator("chat_model", "litellm_model", "meili_index", "embedding_model_name")
     @classmethod
@@ -137,6 +138,7 @@ class Settings(BaseModel):
                 in {"1", "true", "yes", "on"},
                 "llm_review_enabled": os.getenv("LLM_REVIEW_ENABLED", "").strip().lower()
                 in {"1", "true", "yes", "on"},
+                "ticket_review_prompt_version": os.getenv("TICKET_REVIEW_PROMPT_VERSION", "v3"),
                 "github_enabled": os.getenv("GITHUB_ENABLED", "").strip().lower()
                 in {"1", "true", "yes", "on"},
                 "github_review_enabled": os.getenv("GITHUB_REVIEW_ENABLED", "").strip().lower()

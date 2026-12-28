@@ -165,6 +165,41 @@ def test_comment_contains_review_findings_questions_and_references(stored_review
     assert "<!-- qa-assistant-review:review-1 -->" in result
 
 
+@pytest.mark.parametrize("version", ["v2", "v3"])
+def test_concise_comment_preserves_all_questions_and_context(stored_review, version):
+    original = render_review_comment(stored_review)
+    stored_review.report.ticket_review_prompt_version = version
+    result = render_review_comment(stored_review)
+    assert len(result) < len(original)
+    assert f"**Prompt:** {version}" in result
+    assert "The input contract has open questions." in result
+    assert "Review requires clarification." not in result
+    assert "Are the bounds inclusive?" in result
+    assert "What error format is expected?" in result
+    assert "Which error is returned?" in result
+    assert "docs/FUNCTIONAL_SPEC.md §5.1 (line 12)" in result
+    assert "Specification context was incomplete." in result
+    assert "human verification is required" in result
+    assert "<!-- qa-assistant-review:review-1 -->" in result
+
+
+def test_concise_comment_does_not_claim_a_clean_review_is_correct(stored_review):
+    stored_review.report.ticket_review_prompt_version = "v2"
+    stored_review.report.ticket_assessment.findings = []
+    stored_review.report.criteria = []
+    result = render_review_comment(stored_review)
+    assert "No clarification questions were reported." in result
+    assert "does not prove the ticket is complete or correct" in result
+
+
+def test_original_comment_format_remains_available(stored_review):
+    stored_review.report.ticket_review_prompt_version = "v1"
+    result = render_review_comment(stored_review)
+    assert "**Prompt:** v1" in result
+    assert "Review requires clarification." in result
+    assert "### Findings" in result
+
+
 def test_empty_findings_and_blocked_review(stored_review):
     stored_review.report.ticket_assessment.findings = []
     assert "No findings were reported." in render_review_comment(stored_review)

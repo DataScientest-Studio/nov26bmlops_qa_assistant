@@ -72,6 +72,7 @@ def build_services(
     tickets = CatalogueTicketSource(settings.catalogue_path, reader)
     review_store = ReviewStore(database)
     documents = DocumentStore(database)
+    prompt_version = None
     if assessor is None and settings.llm_review_enabled:
         from backend.api.assistant_api.agents.ticket_review_agent import LLMAssessor
         from backend.api.assistant_api.core.llm import get_llm
@@ -83,7 +84,9 @@ def build_services(
                 if settings.proxy_url is not None
                 else None
             ),
+            prompt_version=settings.ticket_review_prompt_version,
         )
+        prompt_version = settings.ticket_review_prompt_version
     reviews = ReviewService(
         tickets=tickets,
         reviews=review_store,
@@ -96,5 +99,6 @@ def build_services(
         assessor=assessor,
         github_done_enabled=settings.github_enabled,
         trello_done_enabled=settings.trello_enabled,
+        ticket_review_prompt_version=prompt_version,
     )
     return Services(settings, tickets, reviews, review_store, documents)

@@ -96,6 +96,31 @@ def test_review_uses_card_without_pr_and_applies_outcome(setup, status, label, l
     assert queue.enqueue(event) == "done"
 
 
+def test_trello_posts_the_recorded_concise_review_version(setup):
+    _, queue, board, event = setup
+    review = Review(
+        id="r1", ticket_id="TX-101", issue_number=None,
+        status=ReviewStatus.AWAITING_ASSESSMENT, requested_by="trello-webhook",
+        created_at="now", updated_at="now",
+        report=Report(
+            mode="live", ticket_id="TX-101", summary="Detailed summary",
+            ticket_review_prompt_version="v2",
+            ticket_assessment=TicketAssessment(summary="Short summary"),
+        ),
+    )
+    reviews = Mock()
+    reviews.request_review.return_value = (review, True)
+    queue.enqueue(event)
+    process_review(queue, job(queue)[0], board, lambda: SimpleNamespace(reviews=reviews))
+    process_update(queue, job(queue)[0], board)
+    process_comment(queue, job(queue)[0], board)
+
+    assert "**Prompt:** v2" in board.comments[-1][1]
+    assert "Short summary" in board.comments[-1][1]
+    assert "Detailed summary" not in board.comments[-1][1]
+    assert "AI_Approved" in board.card("c1").labels
+
+
 @pytest.mark.parametrize("existing_labels", [(), ("AI_Approved",)])
 def test_invalid_card_comments_without_initializing_review(setup, existing_labels):
     _, queue, board, event = setup

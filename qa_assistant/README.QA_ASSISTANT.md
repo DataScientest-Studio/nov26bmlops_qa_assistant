@@ -601,6 +601,12 @@ context is missing. Model errors block the review. Re-run `make ingest` after
 source changes. Rule-based ambiguity detection uses a short phrase list; an
 unflagged criterion is not necessarily clear.
 
+For ticket review, retrieved specification chunks include up to 3,000
+characters each; other retrieved excerpts remain limited to 800 characters.
+An oversized spec chunk is marked truncated in the model input and reported
+in the review notes. Retrieval can still miss a section or parts of a section
+split across chunks, so this is not a guarantee of complete specification context.
+
 The model receives explicit zero-based specification passage indices. Invalid
 criterion or specification references are rejected rather than silently
 discarded; the worker retries once with a validation reason and bypasses the
@@ -719,8 +725,43 @@ Model-review state changes replace other GitHub-style workflow labels, but leave
 before setting `Needs_Answers` and moving the card back
 to `Draft`; without questions it receives `AI_Approved`. A blocked review gets
 `Review_Error` and returns to `Draft`. Review and comment jobs are persisted;
-if comment delivery is uncertain, inspect the card before retrying. Failed
-label/list updates can be retried without posting another comment:
+if comment delivery is uncertain, inspect the card before retrying.
+
+Ticket review uses `TICKET_REVIEW_PROMPT_VERSION=v3` by default: a concise
+refinement-focused prompt that explicitly checks each criterion for material
+gaps without repeating answers already in the supplied context. Set it to `v1`
+for the original prompt and detailed comment, or `v2` for the previous concise
+prompt, to compare. The setting affects both
+Trello and GitHub ticket reviews. The prompt version is stored with each new
+model review and shown in its comment; old reviews retain the legacy format.
+All model findings, rule-based questions, references and review notes remain
+visible. Conciseness depends on the model, and a review is still a draft.
+
+To compare, set the version in `qa_assistant/.env` (a shell environment
+variable of the same name takes precedence), then rebuild and recreate the
+assistant from the `qa_assistant` directory:
+
+```bash
+docker compose up -d --build assistant
+docker compose exec -T assistant python -c \
+  'from backend.api.assistant_api.core.config import Settings; print(Settings.from_env().ticket_review_prompt_version)'
+```
+
+Use the same unchanged card and context for each run. Make sure it has no
+`Refinement_Completed` label, then move it from `Draft` to `To Do` to create
+a new review. After the first review finishes, change the version, recreate
+the assistant, and repeat the transition; previously stored reviews and queued
+comments are not regenerated. Compare questions and evidence as well as length:
+different model responses need not identify the same issues.
+
+The note about the commit of the inspected checkout refers to the local TaxiFare
+files used for review context, not an attached PR. `SUT_REVISION` records the
+checkout revision for traceability; if unset, the review still records file
+content hashes. `make up` exports the local Git HEAD as `SUT_REVISION`, whereas
+direct Compose commands use its configured environment value. A commit identifier
+alone does not establish that the mounted files have no uncommitted changes.
+
+Failed label/list updates can be retried without posting another comment:
 
 ```bash
 docker compose exec -T assistant python -c \

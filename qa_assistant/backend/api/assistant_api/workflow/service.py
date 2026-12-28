@@ -24,6 +24,7 @@ from backend.api.assistant_api.domain.models import (
     Ticket,
     TicketAssessment,
 )
+from backend.api.assistant_api.rag.chunking import MAX_CHARS as SPEC_EXCERPT_CHARS
 from backend.api.assistant_api.rag.hybrid import TEIError
 from backend.api.assistant_api.rag.index import IndexingError
 from backend.api.assistant_api.rag.models import (
@@ -74,9 +75,11 @@ class ReviewService:
         assessor: Assessor | None = None,
         github_done_enabled: bool = True,
         trello_done_enabled: bool = True,
+        ticket_review_prompt_version: Literal["v1", "v2", "v3"] | None = None,
     ):
         self._retriever = retriever
         self._assessor = assessor
+        self._ticket_review_prompt_version = ticket_review_prompt_version
         self._done_enabled = {"github": github_done_enabled, "trello": trello_done_enabled}
         self._tickets = tickets
         self._reviews = reviews
@@ -204,6 +207,7 @@ class ReviewService:
             summary=summary,
             criteria=criteria,
             ticket_assessment=assessment,
+            ticket_review_prompt_version=self._ticket_review_prompt_version if assessment else None,
             related_done_tickets=related_tickets,
             citations=citations,
             scope=InspectedScope(
@@ -223,19 +227,21 @@ class ReviewService:
     ) -> TicketAssessment:
         assert self._assessor is not None
         spec: list[RetrievedPassage] = []
-        seen: set[tuple[str | None, int | None]] = set()
+        seen: set[str | tuple[str | None, int | None]] = set()
         stale = False
         for item in criteria:
             for passage in item.retrieved_spec:
                 if passage.source != SPEC_SOURCE or passage.content_hash != spec_hash:
                     stale = True
                     continue
-                key = (passage.section, passage.line)
+                key = passage.chunk_id or (passage.section, passage.line)
                 if key not in seen:
                     seen.add(key)
                     spec.append(passage)
         if stale:
             notes.append("Stale specification passages were excluded; re-run ingestion.")
+        if any(passage.truncated for passage in spec):
+            notes.append("Some retrieved specification passages were truncated; comparison is incomplete.")
         if not spec and ticket.spec_sections:
             notes.append("No current specification passages were retrieved; comparison is incomplete.")
         try:
@@ -389,6 +395,7 @@ class ReviewService:
     @staticmethod
     def _passage(passage: Passage) -> RetrievedPassage:
         chunk = passage.chunk
+        limit = SPEC_EXCERPT_CHARS if chunk.kind == ChunkKind.SPEC else EXCERPT_CHARS
         return RetrievedPassage(
             kind=chunk.kind.value,
             chunk_id=chunk.id,
@@ -401,8 +408,8 @@ class ReviewService:
             line=chunk.line,
             end_line=chunk.end_line,
             heading=chunk.heading,
-            excerpt=chunk.text[:EXCERPT_CHARS],
-            truncated=len(chunk.text) > EXCERPT_CHARS,
+            excerpt=chunk.text[:limit],
+            truncated=len(chunk.text) > limit,
             score=passage.score,
         )
 
