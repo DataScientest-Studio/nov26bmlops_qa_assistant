@@ -278,6 +278,84 @@ def test_other_missing_names_are_repaired_once_within_budget(setup, repair_succe
     assert len(writer.calls) == (3 if repair_succeeds else 2)
 
 
+@pytest.mark.parametrize("repair_succeeds", [True, False])
+@pytest.mark.parametrize("extra", [
+    "def helper():\n    return 1\n\n",
+    "import pytest\n\n",
+    "class Helper:\n    pass\n\n",
+])
+def test_non_test_top_level_code_is_repaired_once_before_publication(setup, repair_succeeds, extra):
+    class Writer:
+        def __init__(self):
+            self.calls = []
+
+        def write(self, data):
+            self.calls.append(data)
+            criterion_id = data["acceptance_criteria"][0]["criterion_id"]
+            if criterion_id == "AC-107-2":
+                return GeneratedCriterionTests(
+                    imports=[], tests=[],
+                    left_out=[{"criterion_id": criterion_id, "reason": "Already covered."}],
+                )
+            prefix = "" if "problems_to_fix" in data and repair_succeeds else extra
+            return GeneratedCriterionTests(
+                imports=[],
+                tests=[{"criterion_id": criterion_id,
+                        "code": prefix + "def test_value():\n    assert True\n"}],
+                left_out=[],
+            )
+
+    writer = Writer()
+    setup.automation._tests = writer
+    assert setup.automation.handle(setup.event) == ("tests_ready" if repair_succeeds else "failed")
+    assert len(setup.pulls.published) == (1 if repair_succeeds else 0)
+    assert "only top-level test functions" in writer.calls[1]["problems_to_fix"][0]
+    assert _payload_size(writer.calls[1]) <= REQUEST_PAYLOAD_BYTES
+    assert len(writer.calls) == (3 if repair_succeeds else 2)
+
+
+def test_large_invalid_answer_is_regenerated_without_exceeding_request_budget(setup):
+    class Writer:
+        def __init__(self):
+            self.calls = []
+
+        def write(self, data):
+            self.calls.append(data)
+            criterion_id = data["acceptance_criteria"][0]["criterion_id"]
+            if criterion_id == "AC-107-2":
+                return GeneratedCriterionTests(
+                    imports=[], tests=[],
+                    left_out=[{"criterion_id": criterion_id, "reason": "Already covered."}],
+                )
+            extra = "" if "problems_to_fix" in data else (
+                "def helper():\n    return 1\n\n#" + "x" * 2500 + "\n"
+            )
+            return GeneratedCriterionTests(
+                imports=[],
+                tests=[{"criterion_id": criterion_id,
+                        "code": extra + "def test_value():\n    assert True\n"}],
+                left_out=[],
+            )
+
+    writer = Writer()
+    setup.automation._tests = writer
+    assert setup.automation.handle(setup.event) == "tests_ready"
+    assert "previous_answer" not in writer.calls[1]
+    assert "only top-level test functions" in writer.calls[1]["problems_to_fix"][0]
+    assert _payload_size(writer.calls[1]) <= REQUEST_PAYLOAD_BYTES
+
+
+def test_forbidden_operations_are_not_retried_or_published(setup):
+    setup.writer.result = GeneratedCriterionTests(
+        imports=[],
+        tests=[{"criterion_id": "AC-107-1", "code": "def test_value():\n    exec('pass')\n"}],
+        left_out=[],
+    )
+    assert setup.automation.handle(setup.event) == "failed"
+    assert len(setup.writer.calls) == 1
+    assert not setup.pulls.published
+
+
 def test_fork_pr_fails_before_calling_the_test_writer(setup):
     setup.pulls.add(pull(head_repo="contributor/taxi"))
 
@@ -348,6 +426,100 @@ def test_request_budget_keeps_each_context_type_and_handles_unicode():
     assert request["source_files_at_pull_head"][0]["shortened"]
     assert request["retrieved_existing_tests"][0]["shortened"]
     assert request["conftest_shortened"]
+
+
+def test_changed_python_context_is_not_displaced_by_workflow_or_docstring(setup):
+    criterion = {"criterion_id": "AC-107-3", "text": "Quarantined rows are stored with their reason."}
+    changed = replace(
+        pull(),
+        body="Changes to ingestion. " * 35,
+        files=(
+            ChangedFile(".github/workflows/test.yml", "modified", "@@\n+name: TaxiFare tests\n"),
+            ChangedFile(
+                "services/pipeline/flow.py", "modified",
+                "@@ def ingest(year, month, limit):\n"
+                '+    quarantined.to_sql("quarantine_trips", conn)\n',
+            ),
+        ),
+    )
+    setup.pulls.add(changed, {
+        "services/pipeline/taxi_validation.py": '"""' + "documentation " * 300 + '"""\n',
+        "services/pipeline/flow.py": (
+            '"""' + "documentation " * 300 + '"""\n'
+            "def unrelated():\n    return None\n\n"
+            "def ingest(year, month, limit):\n"
+            "    quarantined = prepare_with_quarantine()\n"
+            '    quarantined.to_sql("quarantine_trips", conn)\n'
+        ),
+    })
+    specification = [{
+        "source": "docs/FUNCTIONAL_SPEC.md",
+        "text": "Validation is in services/pipeline/taxi_validation.py.",
+    }]
+    sources = setup.automation._source_files(changed, specification, criterion["text"])
+    realistic_card = replace(
+        card(),
+        desc=(
+            "### Story\n\nAs a data engineer, I want ingestion to be safe to retry.\n\n"
+            "### Acceptance criteria\n\n"
+            "- AC-107-3: Quarantined rows are stored with their reason.\n\n"
+            "### Reference\n\n"
+            "- [§3 Ingestion](https://github.com/acme/taxi/blob/main/"
+            "docs/FUNCTIONAL_SPEC.md#3-ingestion-ingest-task)"
+        ),
+    )
+    request = _request_for_criterion(
+        realistic_card, criterion, changed, specification, sources,
+        {"source": [], "tests": []}, "", GeneratedCriterionTests(imports=[], tests=[], left_out=[]),
+    )
+
+    assert _payload_size(request) <= REQUEST_PAYLOAD_BYTES
+    assert request["pull_request"]["files"][0]["path"] == "services/pipeline/flow.py"
+    assert 'quarantine_trips' in request["pull_request"]["files"][0]["patch"]
+    assert request["source_files_at_pull_head"][0]["path"] == "services/pipeline/flow.py"
+    assert "def ingest(year, month, limit):" in request["source_files_at_pull_head"][0]["content"]
+    assert 'quarantine_trips' in request["source_files_at_pull_head"][0]["content"]
+
+
+def test_relevant_function_body_and_patch_hunk_survive_long_prefix(setup):
+    criterion = {"criterion_id": "AC-107-3", "text": "Quarantined rows are stored with their reason."}
+    changed = replace(pull(), files=(ChangedFile(
+        "services/pipeline/flow.py", "modified",
+        "@@ -1,2 +1,2 @@\n" + "+unrelated = 1\n" * 600
+        + '@@ -90,2 +90,2 @@\n+quarantined.to_sql("quarantine_trips", conn)\n',
+    ),))
+    setup.pulls.add(changed, {"services/pipeline/flow.py": (
+        "def ingest(year, month, limit):\n"
+        + "    quarantined = prepare()\n" * 4
+        + "    unrelated = 1\n" * 100
+        + '    quarantined.to_sql("quarantine_trips", conn)\n'
+    )})
+    sources = setup.automation._source_files(changed, [], criterion["text"])
+    request = _request_for_criterion(
+        card(), criterion, changed, [], sources, {"source": [], "tests": []},
+        "", GeneratedCriterionTests(imports=[], tests=[], left_out=[]),
+    )
+    assert _payload_size(request) <= REQUEST_PAYLOAD_BYTES
+    assert "quarantine_trips" in request["pull_request"]["files"][0]["patch"]
+    assert "def ingest(" in request["source_files_at_pull_head"][0]["content"]
+    assert "quarantine_trips" in request["source_files_at_pull_head"][0]["content"]
+
+
+def test_all_omitted_criteria_are_reported_on_card(setup):
+    class Writer:
+        def write(self, data):
+            criterion_id = data["acceptance_criteria"][0]["criterion_id"]
+            return GeneratedCriterionTests(
+                imports=[], tests=[],
+                left_out=[{"criterion_id": criterion_id, "reason": "No callable in context."}],
+            )
+
+    setup.automation._tests = Writer()
+    assert setup.automation.handle(setup.event) == "failed"
+    assert not setup.pulls.published
+    comment = setup.board.comments[-1][1]
+    assert "AC-107-1" in comment and "AC-107-2" in comment
+    assert "No callable in context." in comment
 
 
 def test_oversized_mandatory_context_fails_instead_of_truncating_criteria():

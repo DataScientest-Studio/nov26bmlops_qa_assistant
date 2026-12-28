@@ -786,6 +786,15 @@ identical test bodies, though semantic duplicates may still require review.
 If the only unresolved name is `pytest`, its import is added and the result is
 validated again. For other unresolved names, the writer gets one budgeted
 correction attempt; an unresolved or invalid correction is not published.
+The same correction applies when generated test code includes non-test
+top-level statements. If the previous output exceeds the request budget, the
+writer receives the validation problem and regenerates without that output.
+Changed application Python files take priority over test and non-Python files.
+When possible, code excerpts and diff hunks are selected using criterion terms,
+and unused context quotas are reassigned to available context. Relevance is
+heuristic and excerpts can still omit important code. If all criteria are left
+out, the failure comment includes their reported reasons, subject to the
+comment length limit.
 
 The board needs the `Test_Gen_In_Progress`, `Test_Gen_Completed`, and
 `Test_Gen_Error` labels. The assistant adds `Test_Gen_In_Progress` while

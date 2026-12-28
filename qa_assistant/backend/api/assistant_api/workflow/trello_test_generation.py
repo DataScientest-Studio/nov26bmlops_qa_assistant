@@ -8,6 +8,7 @@ import logging
 import re
 import threading
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -34,6 +35,7 @@ from backend.api.assistant_api.workflow.trello import (
     TICKET_ID,
     WorkflowError,
     _bound_names,
+    _is_test_path,
     _names,
     excerpt,
     pull_payload,
@@ -67,6 +69,14 @@ class MissingGeneratedNames(WorkflowError):
         )
 
 
+class InvalidGeneratedTestShape(WorkflowError):
+    pass
+
+
+class TestRequestBudgetExceeded(WorkflowError):
+    pass
+
+
 def _payload_size(payload: dict) -> int:
     return len(json.dumps(payload, ensure_ascii=True).encode("ascii"))
 
@@ -85,6 +95,76 @@ def _fit_context_text(payload: dict, target: dict, field: str, text: str, limit:
     return low > 0
 
 
+def _python_priority(path: str) -> int:
+    if path.endswith(".py"):
+        return 1 if _is_test_path(path) else 0
+    return 2
+
+
+def _hint_words(hints: str) -> set[str]:
+    return {
+        word.lower() for word in re.findall(r"[a-zA-Z]{4,}", hints)
+        if word.lower() not in {"with", "their", "from", "that", "into", "when"}
+    }
+
+
+def _relevant_patch(patch: str, hints: str) -> str:
+    parts = re.split(r"(?m)(?=^@@ )", patch)
+    if len(parts) < 3:
+        return patch
+    header, hunks = parts[0], parts[1:]
+    words = _hint_words(hints)
+    hunks.sort(
+        key=lambda hunk: -len(words & {
+            word.lower() for word in re.findall(r"[a-zA-Z]{4,}", hunk)
+        })
+    )
+    return header + "".join(hunks)
+
+
+def _relevant_excerpt(source: str, limit: int, hints: str) -> str:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return excerpt(source, limit, hints)
+    words = _hint_words(hints)
+    lines = source.splitlines()
+    candidates = []
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        start = min([node.lineno, *(item.lineno for item in node.decorator_list)])
+        end = node.end_lineno or node.lineno
+        text = "\n".join(lines[start - 1:end])
+        node_words = {word.lower() for word in re.findall(r"[a-zA-Z]{4,}", text)}
+        score = len(words & node_words)
+        if score:
+            if len(text) > 500 and node.body:
+                body_start = node.body[0].lineno
+                matches = [
+                    index for index in range(body_start - 1, end)
+                    if words & {
+                        word.lower() for word in re.findall(r"[a-zA-Z]{4,}", lines[index])
+                    }
+                ]
+                if matches:
+                    selected = set()
+                    for index in dict.fromkeys((matches[0], matches[-1])):
+                        selected.update(range(max(body_start - 1, index - 1), min(end, index + 2)))
+                    text = "\n".join(lines[start - 1:body_start - 1])
+                    previous = body_start - 2
+                    for index in sorted(selected):
+                        if index > previous + 1:
+                            text += "\n    # ..."
+                        text += "\n" + lines[index]
+                        previous = index
+            candidates.append((score, start, text))
+    if not candidates:
+        return excerpt(source, limit, hints)
+    candidates.sort(key=lambda item: (-item[0], item[1]))
+    return "\n\n".join(item[2] for item in candidates)[:limit]
+
+
 def _request_for_criterion(
     card: Card,
     criterion: dict[str, str],
@@ -100,7 +180,14 @@ def _request_for_criterion(
         line for line in card.desc.splitlines()
         if not (match := CRITERION.match(line)) or match.group(1) == criterion["criterion_id"]
     )
-    pull_context = pull_payload(pull, DIFF_LIMIT)
+    ordered_pull = replace(
+        pull,
+        files=tuple(
+            replace(item, patch=_relevant_patch(item.patch, criterion["text"]))
+            for item in sorted(pull.files, key=lambda item: _python_priority(item.path))
+        ),
+    )
+    pull_context = pull_payload(ordered_pull, DIFF_LIMIT)
     if len(pull_context["description"]) > 300:
         pull_context["description"] = pull_context["description"][:300]
         pull_context["description_truncated"] = True
@@ -132,23 +219,26 @@ def _request_for_criterion(
     if repair is not None:
         request.update(repair)
     if _payload_size(request) > REQUEST_PAYLOAD_BYTES - MIN_CONTEXT_BYTES:
-        raise WorkflowError(
+        raise TestRequestBudgetExceeded(
             "The ticket, previously generated tests, or repair details are too large for the "
             "test-generation request budget; reduce the ticket size or use a higher-capacity workflow."
         )
 
     groups = [
-        (request["pull_request"]["files"], changed_files, "patch"),
         (request["source_files_at_pull_head"], sources, "content"),
+        (request["pull_request"]["files"], changed_files, "patch"),
         (request["retrieved_existing_tests"], retrieved["tests"], "text"),
         (request["retrieved_current_source"], retrieved["source"], "text"),
         (request["specification"], specification, "text"),
     ]
+    groups = [group for group in groups if group[1]]
     for index, (destination, candidates, field) in enumerate(groups):
-        quota = (REQUEST_PAYLOAD_BYTES - _payload_size(request)) // (len(groups) + 1 - index)
+        remaining_groups = len(groups) - index + bool(conftest)
+        quota = (REQUEST_PAYLOAD_BYTES - _payload_size(request)) // remaining_groups
         limit = _payload_size(request) + quota
         for candidate in candidates:
-            item = {**candidate, field: ""}
+            item = {key: value for key, value in candidate.items() if value is not None}
+            item[field] = ""
             if field == "patch":
                 item["truncated"] = True
             else:
@@ -159,7 +249,9 @@ def _request_for_criterion(
                 if _payload_size(request) > limit:
                     item["truncated"] = True
                 continue
-            if not _fit_context_text(request, item, field, candidate[field], limit):
+            fitted = _fit_context_text(request, item, field, candidate[field], limit)
+            minimum = min(16, len(candidate[field].strip()))
+            if not fitted or len(item[field].strip()) < minimum:
                 destination.pop()
                 continue
             if field == "patch" and not candidate["truncated"] and item[field] == candidate[field]:
@@ -382,13 +474,16 @@ class TrelloTestGeneration:
         self, pull: PullRequest, passages: Sequence[dict], hints: str
     ) -> list[dict]:
         files, used = [], 0
-        for path in source_paths(passages, pull):
+        paths = source_paths(passages, pull)
+        changed = {item.path for item in pull.files if item.status != "removed"}
+        paths.sort(key=lambda path: path not in changed)
+        for path in paths:
             if len(files) >= SOURCE_FILES or used >= SOURCE_TOTAL_LIMIT:
                 break
             source = self._pulls.read_file(pull, path)
             if not source:
                 continue
-            text = excerpt(
+            text = _relevant_excerpt(
                 source, min(SOURCE_FILE_LIMIT, SOURCE_TOTAL_LIMIT - used), hints
             )
             used += len(text)
@@ -430,25 +525,40 @@ class TrelloTestGeneration:
             result = self._tests.write(request)
             try:
                 validate_criterion_tests(result, batch, require_tests=False)
-            except MissingGeneratedNames as exc:
-                if exc.names == {"pytest"}:
+            except (MissingGeneratedNames, InvalidGeneratedTestShape) as exc:
+                if isinstance(exc, MissingGeneratedNames) and exc.names == {"pytest"}:
                     result = result.model_copy(
                         update={"imports": [*result.imports, "import pytest"]}
                     )
                 else:
-                    repair_request = _request_for_criterion(
-                        card, criterion, pull, specification, sources, retrieved, conftest,
-                        generated, repair={
-                            "problems_to_fix": [str(exc)],
-                            "previous_answer": result.model_dump(),
-                        },
-                    )
+                    feedback = {"problems_to_fix": [str(exc)]}
+                    try:
+                        repair_request = _request_for_criterion(
+                            card, criterion, pull, specification, sources, retrieved, conftest,
+                            generated, repair={**feedback, "previous_answer": result.model_dump()},
+                        )
+                    except TestRequestBudgetExceeded:
+                        logger.info("Regenerating tests without oversized previous answer")
+                        repair_request = _request_for_criterion(
+                            card, criterion, pull, specification, sources, retrieved, conftest,
+                            generated, repair=feedback,
+                        )
                     result = self._tests.write(repair_request)
                 validate_criterion_tests(result, batch, require_tests=False)
             generated.imports.extend(result.imports)
             generated.tests.extend(result.tests)
             generated.left_out.extend(result.left_out)
-        accepted, imports, omitted = validate_criterion_tests(generated, criteria)
+        accepted, imports, omitted = validate_criterion_tests(
+            generated, criteria, require_tests=False
+        )
+        if not accepted:
+            details = "; ".join(
+                f"{item['criterion_id']}: {item['reason']}" for item in omitted
+            )
+            raise WorkflowError(
+                "The model did not generate any tests for the ticket criteria"
+                + (f": {details}" if details else "")
+            )
         ticket = TICKET_ID.search(card.name) or TICKET_ID.search(card.desc)
         ticket_id = ticket.group(0) if ticket else card.short_link or card.id
         safe_ticket = re.sub(r"[^a-zA-Z0-9_-]", "_", ticket_id).lower()
@@ -528,7 +638,7 @@ def validate_criterion_tests(
                 f"The generated code for {item.criterion_id} repeats a test function name"
             )
         if len(test_functions) != len(tree.body):
-            raise WorkflowError(
+            raise InvalidGeneratedTestShape(
                 f"The generated code for {item.criterion_id} must contain only top-level test functions"
             )
         if bad := _names(tree) & FORBIDDEN_NAMES:
