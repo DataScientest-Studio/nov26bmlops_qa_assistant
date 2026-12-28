@@ -16,6 +16,7 @@ class ChunkKind(StrEnum):
     TEST = "test"  # one test function of the system under test
     FIXTURE = "fixture"  # one pytest fixture
     HELPER = "helper"  # other functions and classes of the test files
+    SOURCE = "source"  # one application function or class from the system under test
 
 
 class Chunk(BaseModel):

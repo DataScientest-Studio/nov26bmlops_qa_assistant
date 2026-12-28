@@ -1,7 +1,6 @@
-"""Legacy PR-based Trello automation, retained but no longer dispatched by the webhook.
+"""Legacy PR-review/scenario workflow retained for compatibility.
 
-The current Trello webhook starts DB-backed manual test-case generation on To Do -> In
-Progress and never invokes this workflow.
+The live Ready for test webhook uses TrelloTestGeneration instead.
 """
 
 import ast
@@ -31,9 +30,9 @@ logger = logging.getLogger("qa_assistant.trello")
 REVIEWING = "Reviewing"
 SCENARIOS_GENERATING = "TC_Gen_In_Progress"
 SCENARIOS_GENERATED = "TC_Gen_Completed"
-APPROVED = "Refined"
-TESTS_GENERATING = "Test_Generating"
-TESTS_GENERATED = "Test_Generated"
+APPROVED = "Refinement_Completed"
+TESTS_GENERATING = "Test_Gen_In_Progress"
+TESTS_GENERATED = "Test_Gen_Completed"
 REVIEW_ERROR = "Review_Error"
 BLOCKED = "blocked"
 
@@ -95,7 +94,7 @@ def split_section(description: str) -> tuple[str, str | None]:
 def render_section(review: CodeReview, scenarios: ScenarioSet, pull: PullRequest) -> str:
     lines = [SECTION_TITLE, "",
              f"Reviewed pull request: {pull.url} at commit `{pull.head_sha[:12]}`.",
-             "Edit anything below if needed, then add the label **Refined** to start "
+             "Edit anything below if needed, then add the label **Refinement_Completed** to start "
              "writing the tests.", "", "### Review of the pull request", "", review.summary, ""]
     for note in review.notes:
         target = note.criterion_id or "change"

@@ -185,3 +185,93 @@ def chunk_tests(
             else:
                 add(node, ChunkKind.HELPER, node.name, [])
     return chunks
+
+
+def chunk_source(
+    code: str, *, path: str, content_hash: str, sha: str | None = None
+) -> list[Chunk]:
+    """Chunk application functions and class methods without mixing them with tests."""
+    tree = ast.parse(code)
+    lines = code.splitlines()
+    version = content_hash[:12]
+    module = path.removesuffix(".py").replace("/", ".")
+    chunks: list[Chunk] = []
+    module_context = [
+        node
+        for node in tree.body
+        if isinstance(
+            node, (ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign, ast.AugAssign)
+        )
+    ]
+    if module_context:
+        start = min(node.lineno for node in module_context)
+        end = max(node.end_lineno for node in module_context)
+        context = "\n\n".join(
+            "\n".join(lines[node.lineno - 1 : node.end_lineno])
+            for node in module_context
+        )
+        for part, text in enumerate(_split_long(context)):
+            suffix = f"~{part + 1}" if part else ""
+            chunks.append(
+                Chunk(
+                    key=f"source|{path}|{version}|module_context{suffix}",
+                    kind=ChunkKind.SOURCE,
+                    source=path,
+                    version=version,
+                    content_hash=content_hash,
+                    sha=sha,
+                    heading=path,
+                    symbol="module_context",
+                    module=module,
+                    line=start,
+                    end_line=end,
+                    text=text,
+                )
+            )
+
+    def add(
+        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+        symbol: str,
+        *,
+        class_node: ast.ClassDef | None = None,
+    ) -> None:
+        start = min([node.lineno, *(item.lineno for item in node.decorator_list)])
+        text = "\n".join(lines[start - 1 : node.end_lineno])
+        if class_node is not None:
+                    class_start = min(
+                        [class_node.lineno, *(item.lineno for item in class_node.decorator_list)]
+                    )
+                    class_header = "\n".join(lines[class_start - 1 : class_node.lineno])
+                    text = f"{class_header}\n{text}"
+        chunks.append(
+                    Chunk(
+                        key=f"source|{path}|{version}|{symbol}",
+                        kind=ChunkKind.SOURCE,
+                        source=path,
+                        version=version,
+                        content_hash=content_hash,
+                        sha=sha,
+                        heading=path,
+                        symbol=symbol,
+                        module=module,
+                        line=start,
+                        end_line=node.end_lineno,
+                        text=text,
+                    )
+        )
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    add(node, node.name)
+        elif isinstance(node, ast.ClassDef):
+                    methods = [
+                        member
+                        for member in node.body
+                        if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    ]
+                    if methods:
+                        for method in methods:
+                            add(method, f"{node.name}.{method.name}", class_node=node)
+                    else:
+                        add(node, node.name)
+    return chunks

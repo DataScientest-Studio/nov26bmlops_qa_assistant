@@ -44,7 +44,7 @@ class Setup:
         return self.automation.handle(BoardEvent(
             f"m{self.counter}", "card_moved", "c1", "salar", list_before=before, list_after=after))
 
-    def approve(self, member="serhat", label="Refined"):
+    def approve(self, member="serhat", label="Refinement_Completed"):
         self.counter += 1
         return self.automation.handle(BoardEvent(
             f"l{self.counter}", "label_added", "c1", member, label=label))
@@ -72,7 +72,7 @@ def test_a_card_moved_to_ready_for_test_is_reviewed_and_gets_scenarios(setup):
         ("Reviewing",), ("TC_Gen_In_Progress",), ("TC_Gen_Completed",)]
     assert setup.card.desc.startswith("### Story")
     assert SECTION_TITLE in setup.card.desc and "### S1 Month 13 is refused" in setup.card.desc
-    assert "Refined" in setup.board.comments[-1][1]
+    assert "Refinement_Completed" in setup.board.comments[-1][1]
 
 
 def test_the_model_receives_the_card_and_the_diff_as_data(setup):
@@ -145,7 +145,7 @@ def test_a_pull_request_on_another_host_is_not_used(tmp_path):
 
 def test_a_second_review_replaces_the_section_and_resets_the_labels(setup):
     setup.move()
-    setup.board.update_labels("c1", add=("Refined",))
+    setup.board.update_labels("c1", add=("Refinement_Completed",))
 
     setup.move()
 
@@ -231,7 +231,7 @@ def test_human_approval_writes_tests_and_opens_a_pull_request(setup):
     assert "import pytest" in content and "def test_month_13_is_refused" in content
     assert "serhat" in published["body"] and "did not run" in published["body"]
     assert published["url"] in setup.board.comments[-1][1]
-    assert setup.labels == {"Test_Generated"}
+    assert setup.labels == {"Test_Gen_Completed"}
 
 
 def test_the_test_step_shows_its_own_label_while_it_runs(setup):
@@ -239,7 +239,7 @@ def test_the_test_step_shows_its_own_label_while_it_runs(setup):
     setup.approve()
 
     added = [add for _, add, _ in setup.board.label_history]
-    assert ("Test_Generating",) in added and added[-1] == ("Test_Generated",)
+    assert ("Test_Gen_In_Progress",) in added and added[-1] == ("Test_Gen_Completed",)
 
 
 def test_edits_a_person_made_to_the_scenarios_are_what_the_tests_come_from(setup):
@@ -358,11 +358,11 @@ def test_a_failed_test_step_can_be_retried_by_adding_the_label_again(tmp_path):
     assert setup.approve() == "failed"
 
     assert setup.labels == {"TC_Gen_Completed", "Review_Error"}
-    assert "add Refined again" in setup.board.comments[-1][1]
+    assert "add Refinement_Completed again" in setup.board.comments[-1][1]
     setup.automation._tests = FakeTests()
 
     assert setup.approve() == "tests_ready"
-    assert setup.labels == {"Test_Generated"}
+    assert setup.labels == {"Test_Gen_Completed"}
 
 
 def test_scenarios_without_a_test_are_listed_on_the_card_and_in_the_pull_request(tmp_path):
@@ -386,7 +386,7 @@ def test_without_a_github_token_the_tests_are_posted_on_the_card(tmp_path):
     comment = setup.board.comments[-1][1]
     assert "no pull request was opened" in comment and "def test_month_13_is_refused" in comment
     assert "# aigen" in comment and setup.pulls.published == []
-    assert setup.labels == {"Test_Generated"}
+    assert setup.labels == {"Test_Gen_Completed"}
 
 
 def test_a_long_source_file_is_cut_to_signatures_and_the_named_function():

@@ -40,6 +40,7 @@ def make_settings(root: Path, maintainers: frozenset[str] = frozenset({"alice"})
     files = {
         "sut/docs/FUNCTIONAL_SPEC.md": SPEC,
         "sut/tests/test_shop.py": "def test_five_items():\n    assert True\n",
+        "sut/services/shop.py": "def price_for(items):\n    return len(items)\n",
         "catalogue/tabular_data/tickets.csv": TICKETS,
         "catalogue/source_documents/user_stories.md": STORIES,
     }

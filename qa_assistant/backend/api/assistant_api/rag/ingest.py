@@ -21,6 +21,7 @@ from backend.adapters.github.issues import GitHubIssueError
 from backend.api.assistant_api.core.sources import SourceError, SourceReader
 from backend.api.assistant_api.rag.chunking import (
     chunk_specification,
+    chunk_source,
     chunk_tests,
 )
 from backend.api.assistant_api.rag.index import IndexingError, SearchIndex
@@ -35,7 +36,8 @@ from backend.api.assistant_api.workflow.service import SPEC_SOURCE
 
 logger = logging.getLogger("qa_assistant.rag")
 
-CODE_KINDS = (ChunkKind.TEST, ChunkKind.FIXTURE, ChunkKind.HELPER)
+TEST_KINDS = (ChunkKind.TEST, ChunkKind.FIXTURE, ChunkKind.HELPER)
+SOURCE_KINDS = (ChunkKind.SOURCE,)
 
 
 @dataclass
@@ -75,7 +77,7 @@ class Ingestor:
     def run(self) -> IngestReport:
         report = IngestReport()
         self._index.prepare()
-        for step in (self._specification, self._tests):
+        for step in (self._specification, self._tests, self._source):
             try:
                 step(report)
             except (SourceError, SyntaxError) as exc:
@@ -133,7 +135,31 @@ class Ingestor:
             present.add(relative)
             self._write(chunks, report)
             report.retired += self._index.retire(relative, digest[:12])
-        for source in self._index.sources(CODE_KINDS) - present:
+        for source in self._index.sources(TEST_KINDS) - present:
+            report.deleted += self._index.mark_deleted(source)
+
+    def _source(self, report: IngestReport) -> None:
+        root = self._sut_path.resolve()
+        present: set[str] = set()
+        for path in self._reader.list_files(self._sut_path / "services", "*.py"):
+            relative = path.relative_to(root).as_posix()
+            try:
+                code = self._reader.read_text(path)
+            except SourceError as exc:
+                report.errors.append(f"{relative} was skipped: {exc}")
+                continue
+            digest = content_hash(code)
+            try:
+                chunks = chunk_source(
+                    code, path=relative, content_hash=digest, sha=self._sut_revision
+                )
+            except SyntaxError:
+                report.errors.append(f"{relative} could not be parsed and was skipped.")
+                continue
+            present.add(relative)
+            self._write(chunks, report)
+            report.retired += self._index.retire(relative, digest[:12])
+        for source in self._index.sources(SOURCE_KINDS) - present:
             report.deleted += self._index.mark_deleted(source)
 
     def _reconcile_deleted_documents(self, report: IngestReport) -> None:

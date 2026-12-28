@@ -11,13 +11,13 @@ from backend.api.assistant_api.store.database import Database
 from backend.api.assistant_api.store.manual_test_cases import ManualTestCaseStore
 from backend.api.assistant_api.store.trello import TrelloActionStore
 from backend.api.assistant_api.workflow.factory import build_retriever
-from backend.api.assistant_api.workflow.trello import RetrieverSpecSource, TrelloAutomation
 from backend.api.assistant_api.workflow.trello_test_cases import ManualTestCasePipeline
+from backend.api.assistant_api.workflow.trello_test_generation import TrelloTestGeneration
 
 
 @dataclass(frozen=True)
 class TrelloRuntime:
-    automation: TrelloAutomation
+    automation: TrelloTestGeneration
     api_secret: str
     callback_url: str
     test_cases: ManualTestCasePipeline | None = None
@@ -31,11 +31,9 @@ def build_trello(settings: Settings) -> TrelloRuntime | None:
     if not settings.trello_enabled:
         return None
     from backend.api.assistant_api.agents.trello_agents import (
-        LLMCodeReviewer,
         LLMManualTestCaseWriter,
-        LLMScenarioWriter,
         LLMTestCaseDuplicateFinder,
-        LLMTestWriter,
+        LLMTicketTestWriter,
     )
     from backend.api.assistant_api.core.clients import create_meili_client
     from backend.api.assistant_api.core.llm import get_llm
@@ -50,14 +48,12 @@ def build_trello(settings: Settings) -> TrelloRuntime | None:
     if retriever is None:
         raise ValueError("TRELLO_ENABLED requires a configured RAG retriever.")
     database = Database(settings.database_path)
-    automation = TrelloAutomation(
+    automation = TrelloTestGeneration(
         board=board,
         pulls=GitHubClient(github),
-        reviewer=LLMCodeReviewer(model),
-        scenario_writer=LLMScenarioWriter(model),
-        test_writer=LLMTestWriter(model),
+        test_writer=LLMTicketTestWriter(model),
         actions=TrelloActionStore(database),
-        spec=RetrieverSpecSource(retriever),
+        retriever=retriever,
         in_progress=settings.trello_list_in_progress,
         ready_for_test=settings.trello_list_ready_for_test,
         test_dir=settings.generated_test_dir,

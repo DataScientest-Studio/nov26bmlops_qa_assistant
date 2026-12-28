@@ -700,7 +700,7 @@ its replacement.
 ## Trello trigger
 
 A separate ticket review runs when a card moves from `Draft` to `To Do`.
-Cards with the `Refined` label are ignored by this review trigger. Otherwise it
+Cards with the `Refinement_Completed` label are ignored by this review trigger. Otherwise it
 reads the card title and description, not a pull request, and posts the ticket
 review as a card comment without changing the description. Set
 `TRELLO_ENABLED=true`, `TRELLO_REVIEW_ENABLED=true`,
@@ -750,16 +750,64 @@ automatically; check the assistant logs and inspect the card.
 `GITHUB_ENABLED=true` to keep GitHub integration enabled. For automatic review,
 set both the platform's `*_REVIEW_ENABLED=true` and
 `*_REVIEW_COMMENT_ENABLED=true`; review with comments disabled is invalid.
-`TRELLO_ENABLED` now controls the manual test-case workflow below. The older
-`In Progress` → `Ready for test` PR-review and test-code workflow is not dispatched.
-The separate `Draft` → `To Do` ticket-review flow remains controlled by
-`TRELLO_REVIEW_ENABLED`.
+`TRELLO_ENABLED` controls both the manual test-case workflow below and the
+PR-based pytest generation described next. The separate `Draft` → `To Do`
+ticket-review flow remains controlled by `TRELLO_REVIEW_ENABLED`.
+
+### PR-based pytest generation
+
+When a card moves from the configured `In Progress` list to `Ready for test`,
+the assistant generates pytest tests only if the current card has both
+`TC_Gen_Completed` and `Refinement_Completed` and exactly one valid GitHub pull
+request attachment. Missing labels, no valid PR, or multiple valid PRs cause the
+event to be ignored without a queue entry or card comment. If Trello cannot be
+read to check those prerequisites, the webhook responds with HTTP 503.
+
+This flow does not run the PR code-review or scenario-generation steps. The
+test writer receives the card's acceptance criteria, the attached PR's diff and
+Python source at its head commit, specification context, and RAG retrieval
+results for current TaxiFare source and existing tests/fixtures/helpers. The
+criteria are the only source of required behavior; implementation and retrieved
+tests are context, not new requirements. Before publishing, generated output is
+checked for ticket criterion IDs, Python syntax, missing names, and disallowed
+operations.
+
+For PR-based generation, each acceptance criterion is processed separately with
+criterion-specific retrieval. Each request includes abbreviated earlier generated
+tests to help avoid duplication. The serialized request payload is conservatively
+limited to 2,600 ASCII bytes, and the OpenAI-compatible test writer caps output at
+2,048 tokens. Context may therefore be shortened; if the ticket and previous test
+summaries leave too little room, generation fails rather than silently truncating
+criteria. These limits reduce request size but cannot guarantee a provider's token
+count or available per-minute quota. A provider JSON-format error or rate limit
+is retried once; persistent errors stop generation without publishing a PR.
+Combined results are checked for missing criteria, repeated function names and
+identical test bodies, though semantic duplicates may still require review.
+If the only unresolved name is `pytest`, its import is added and the result is
+validated again. For other unresolved names, the writer gets one budgeted
+correction attempt; an unresolved or invalid correction is not published.
+
+The board needs the `Test_Gen_In_Progress`, `Test_Gen_Completed`, and
+`Test_Gen_Error` labels. The assistant adds `Test_Gen_In_Progress` while
+working, `Test_Gen_Completed` after publishing, and `Test_Gen_Error` on
+failure. A retry clears `Test_Gen_Error` without changing `Review_Error`.
+It creates or updates a
+`qa-assistant/<ticket>-tests` branch from the attached PR's head commit and
+opens a separate PR targeting that same head branch. This currently supports
+same-repository PRs only; fork PRs fail visibly. The assistant does not execute
+the generated tests; CI runs them. A reviewer must review and merge the test PR.
+
+Enable `RAG_ENABLED=true` and configure `GITHUB_TOKEN` with repository Contents
+and Pull requests read/write access. The assistant also requires the existing
+Trello and model settings described above. This flow does not require hybrid
+retrieval; the separate manual test-case workflow still requires
+`RAG_HYBRID_ENABLED=true` and `TEI_URL`.
 
 ### Manual test cases
 
-The board needs the `Refined`, `TC_Gen_In_Progress`, `TC_Gen_Completed`,
+The board needs the `Refinement_Completed`, `TC_Gen_In_Progress`, `TC_Gen_Completed`,
 `Review_Error`, and `blocked` labels. When a card with
-the `Refined` label moves from `To Do` to `In Progress`, the
+the `Refinement_Completed` label moves from `To Do` to `In Progress`, the
 assistant parses the card's explicit acceptance criteria and uses only specification
 sections referenced by that card to clarify them; specification-only requirements do not
 create standalone cases. Approved cases already associated with that ticket (including
@@ -775,7 +823,7 @@ applied. If the writer returns no cases for ambiguous or unsupported criteria, t
 files, or publish a PR. Test cases and generation questions are stored in the shared SQLite
 workflow database (`WORKFLOW_DATABASE_PATH`); the card description is not changed. The card
 receives a short comment with the case count and an instruction to use the Streamlit
-**Test case review** page. Without `Refined`, generation is skipped and the comment explains
+**Test case review** page. Without `Refinement_Completed`, generation is skipped and the comment explains
 how to retry the transition.
 
 QA reviews each draft in Streamlit and can save edits or approve it as a new case.
@@ -887,12 +935,14 @@ when a source could not be read.
 | `docs/FUNCTIONAL_SPEC.md` | one per numbered section, its own text only | revision number from the document store |
 | GitHub Project `Done` issues | one per ticket and one per criterion; issue comments are excluded | hash of issue content |
 | `tests/*.py` | one per test, fixture and helper, decorators included | hash of the file; the checkout commit is stored as `sha` |
+| `services/**/*.py` | one per application function, class method, or module-level import/constant group | hash of the file; the checkout commit is stored as `sha` |
 
 Rules the ingestion follows:
 
 - It reads only through the source allowlist (`build_reader` in
-  `workflow/factory.py`). It never walks `docs/data`, and a held-out file or an
-  `REF-` identifier in a chunk stops the run (`HeldOutDocument`).
+  `workflow/factory.py`), including the read-only mounted `services/` source
+  tree. It never walks `docs/data`, and a held-out file or an `REF-` identifier
+  in a chunk stops the run (`HeldOutDocument`).
 - An edited source adds new chunks and flags the older ones as not current;
   a deleted document or a removed test file is flagged as deleted. Search
   returns only current, not deleted chunks.

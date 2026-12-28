@@ -50,7 +50,7 @@ rag-up:
 local-llm-up:
 	docker compose --profile local-llm up -d local-llm
 
-# Index the specification, the user stories and the existing tests (idempotent).
+# Index the specification, TaxiFare source, user stories and existing tests (idempotent).
 # Runs on the host against the published Meilisearch port; needs make rag-up first.
 ingest:
 	MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} uv run python -m backend.api.assistant_api.rag.ingest

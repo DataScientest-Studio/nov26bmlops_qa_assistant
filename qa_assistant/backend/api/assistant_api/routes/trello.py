@@ -90,9 +90,9 @@ async def receive_webhook(
                 status_code=503,
                 detail="Trello review eligibility check unavailable.",
             ) from exc
-        if "Refined" in card.labels:
+        if "Refinement_Completed" in card.labels:
             logger.info(
-                "Trello review ignored for Refined card action_id=%s card_id=%s",
+                "Trello review ignored for Refinement_Completed card action_id=%s card_id=%s",
                 event.action_id,
                 event.card_id,
             )
@@ -140,27 +140,45 @@ async def receive_webhook(
             state,
         )
         return {"status": "accepted"}
-    if (
-        event.kind == "card_moved"
-        and event.list_before == runtime.in_progress
-        and event.list_after == runtime.ready_for_test
-    ):
+    if runtime.automation.relevant(event):
+        if runtime.board is None:
+            raise HTTPException(
+                status_code=503,
+                detail="The Trello board is unavailable for test-generation eligibility checks.",
+            )
+        try:
+            card = runtime.board.card(event.card_id)
+        except TrelloError as exc:
+            logger.error(
+                "Trello test-generation eligibility check failed action_id=%s card_id=%s",
+                event.action_id,
+                event.card_id,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Trello test-generation eligibility check unavailable.",
+            ) from exc
+        if not runtime.automation.eligible(event, card):
+            logger.info(
+                "Trello test generation ignored: card prerequisites not met "
+                "action_id=%s card_id=%s",
+                event.action_id,
+                event.card_id,
+            )
+            return {"status": "ignored"}
+        background.add_task(runtime.automation.handle, event, card)
         logger.info(
-            "Legacy Trello PR/test-code flow ignored action_id=%s card_id=%s",
+            "Trello test generation accepted action_id=%s card_id=%s",
+            event.action_id,
+            event.card_id,
+        )
+        return {"status": "accepted"}
+    if event.kind == "label_added" and event.label == "Refinement_Completed":
+        logger.info(
+            "Trello test-generation approval label is a prerequisite, not a trigger "
+            "action_id=%s card_id=%s",
             event.action_id,
             event.card_id,
         )
         return {"status": "ignored"}
-    if event.kind == "label_added" and event.label == "Refined":
-        logger.info(
-            "Legacy Trello PR/test-code approval event ignored action_id=%s card_id=%s",
-            event.action_id,
-            event.card_id,
-        )
-        return {"status": "ignored"}
-    if not runtime.automation.relevant(event):
-        return {"status": "ignored"}
-    background.add_task(runtime.automation.handle, event)
-    logger.info("Trello automation accepted action_id=%s card_id=%s kind=%s",
-                event.action_id, event.card_id, event.kind)
-    return {"status": "accepted"}
+    return {"status": "ignored"}

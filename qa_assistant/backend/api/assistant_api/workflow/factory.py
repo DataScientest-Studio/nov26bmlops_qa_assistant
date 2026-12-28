@@ -37,6 +37,7 @@ def build_reader(settings: Settings) -> SourceReader:
         [
             settings.sut_path / SPEC_SOURCE,
             settings.sut_path / "tests",
+            settings.sut_path / "services",
             settings.catalogue_path / "tabular_data",
             settings.catalogue_path / "source_documents",
         ]

@@ -47,7 +47,7 @@ def test_labels_are_added_and_removed_by_name_and_only_when_needed():
         ("DELETE", "/cards/c1/idLabels/l1"): FakeResponse(data={}),
         ("POST", "/cards/c1/idLabels"): FakeResponse(data={})})
 
-    trello.update_labels("c1", add=("TC_Gen_In_Progress", "Reviewing"), remove=("Reviewing", "Test_Generated"))
+    trello.update_labels("c1", add=("TC_Gen_In_Progress", "Reviewing"), remove=("Reviewing", "Test_Gen_Completed"))
 
     writes = [(m, p, k.get("json")) for m, p, k in session.calls if m != "GET"]
     assert writes == [("DELETE", "/cards/c1/idLabels/l1", None),

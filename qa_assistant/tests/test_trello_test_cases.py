@@ -150,7 +150,7 @@ FULL_TX107_DESCRIPTION = (
 
 def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp_path):
     board = MemoryBoard(labels=(
-        "Refined", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
         REVIEW_ERROR_LABEL, BLOCKED_LABEL,
     ))
     card = Card(
@@ -162,7 +162,7 @@ def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp
             "### Reference\n- §3 Ingestion"
         ),
         list_name="In Progress",
-        labels=("Refined",),
+        labels=("Refinement_Completed",),
         attachments=(),
     )
     board.add_card(card)
@@ -190,7 +190,7 @@ def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp
 
 def test_rerun_with_every_criterion_approved_creates_no_new_drafts(tmp_path):
     board = MemoryBoard(labels=(
-        "Refined", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
         REVIEW_ERROR_LABEL, BLOCKED_LABEL,
     ))
     card = Card(
@@ -198,7 +198,7 @@ def test_rerun_with_every_criterion_approved_creates_no_new_drafts(tmp_path):
         name="TX-107: Ingestion",
         desc=FULL_TX107_DESCRIPTION,
         list_name="In Progress",
-        labels=("Refined",),
+        labels=("Refinement_Completed",),
         attachments=(),
     )
     board.add_card(card)
@@ -235,7 +235,7 @@ def test_generation_uses_linked_approved_cases_and_only_referenced_spec(tmp_path
         name="TX-107: Ingestion",
         desc=FULL_TX107_DESCRIPTION,
         list_name="In Progress",
-        labels=("Refined",),
+        labels=("Refinement_Completed",),
         attachments=(),
     )
     board.add_card(card)
@@ -295,7 +295,7 @@ def test_generated_cases_with_bad_criteria_or_unsupported_details_are_excluded(t
         name="TX-107: Ingestion",
         desc=FULL_TX107_DESCRIPTION,
         list_name="In Progress",
-        labels=("Refined",),
+        labels=("Refinement_Completed",),
         attachments=(),
     )
     board.add_card(card)
@@ -349,7 +349,7 @@ def test_no_valid_generated_cases_are_reported_as_validation_failure(tmp_path):
         name="TX-107: Ingestion",
         desc=FULL_TX107_DESCRIPTION,
         list_name="In Progress",
-        labels=("Refined",),
+        labels=("Refinement_Completed",),
         attachments=(),
     )
     board.add_card(card)
@@ -370,7 +370,7 @@ def test_no_valid_generated_cases_are_reported_as_validation_failure(tmp_path):
 
 def test_validation_failure_is_commented_and_sets_review_error(tmp_path):
     board = MemoryBoard(labels=(
-        "Refined", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
         REVIEW_ERROR_LABEL, BLOCKED_LABEL,
     ))
     card = Card(
@@ -378,7 +378,7 @@ def test_validation_failure_is_commented_and_sets_review_error(tmp_path):
         name="TX-107: Ingestion",
         desc=FULL_TX107_DESCRIPTION,
         list_name="In Progress",
-        labels=("Refined",),
+        labels=("Refinement_Completed",),
         attachments=(),
     )
     board.add_card(card)
@@ -424,12 +424,12 @@ def test_missing_human_approved_label_skips_generation(tmp_path):
     assert store.list_cases("draft") == []
     assert writer.data is None
     assert len(board.comments) == 1
-    assert "Refined" in board.comments[0][1]
+    assert "Refinement_Completed" in board.comments[0][1]
 
 
 def test_questions_without_cases_are_available_in_generation_history(tmp_path):
     board = MemoryBoard(labels=(
-        "Refined", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
         REVIEW_ERROR_LABEL, BLOCKED_LABEL,
     ))
     board.add_card(Card(
@@ -441,7 +441,7 @@ def test_questions_without_cases_are_available_in_generation_history(tmp_path):
             "### Reference\n- §3"
         ),
         list_name="In Progress",
-        labels=("Refined",),
+        labels=("Refinement_Completed",),
         attachments=(),
     ))
     writer = FakeWriter(ManualTestCaseSet(

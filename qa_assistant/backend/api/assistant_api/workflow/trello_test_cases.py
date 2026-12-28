@@ -29,7 +29,7 @@ from backend.api.assistant_api.rag.models import Chunk, ChunkKind, Retriever
 from backend.api.assistant_api.store.manual_test_cases import ManualTestCaseStore
 
 logger = logging.getLogger("qa_assistant.trello_test_cases")
-REFINED_LABEL = "Refined"
+REFINEMENT_COMPLETED_LABEL = "Refinement_Completed"
 TEST_CASES_GENERATING_LABEL = "TC_Gen_In_Progress"
 TEST_CASES_GENERATED_LABEL = "TC_Gen_Completed"
 REVIEW_ERROR_LABEL = "Review_Error"
@@ -132,9 +132,9 @@ class ManualTestCasePipeline:
                     self.store.update_job(action_id, "completed")
                     logger.info("Manual test case generation skipped for stale Trello action_id=%s", action_id)
                     return
-                if REFINED_LABEL not in card.labels:
+                if REFINEMENT_COMPLETED_LABEL not in card.labels:
                     comment = (
-                        "QA Assistant: add the Refined label, move this card back "
+                        "QA Assistant: add the Refinement_Completed label, move this card back "
                         "to To Do, then move it to In Progress to generate test cases."
                     )
                     self.store.update_job(
@@ -222,7 +222,10 @@ class ManualTestCasePipeline:
             try:
                 if not self.store.newer_exists(action_id, card_id):
                     card = self.board.card(card_id)
-                    if card.list_name == self.in_progress and REFINED_LABEL in card.labels:
+                    if (
+                        card.list_name == self.in_progress
+                        and REFINEMENT_COMPLETED_LABEL in card.labels
+                    ):
                         outcome = job.get("generation_outcome", "generated")
                         if outcome == "validation_failed":
                             self.board.update_labels(

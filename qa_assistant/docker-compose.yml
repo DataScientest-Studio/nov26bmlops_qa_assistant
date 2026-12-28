@@ -229,6 +229,7 @@ services:
       # Only what the workflow may read; held-out evaluation data is not mounted.
       - ../docs/FUNCTIONAL_SPEC.md:/sut/docs/FUNCTIONAL_SPEC.md:ro
       - ../tests:/sut/tests:ro
+      - ../services:/sut/services:ro
       - ./docs/data/tabular_data:/catalogue/tabular_data:ro
       - ./docs/data/source_documents:/catalogue/source_documents:ro
     healthcheck:

@@ -7,16 +7,20 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from backend.adapters.trello.client import MemoryBoard
-from backend.adapters.trello.models import Card
+from backend.adapters.trello.models import Attachment, Card, TrelloError
 from backend.adapters.trello.models import signature
 from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.routes import trello as route
 from backend.api.assistant_api.store.database import Database
 from backend.api.assistant_api.store.trello import TrelloActionStore
 from backend.api.assistant_api.workflow.trello_factory import TrelloRuntime
+from backend.api.assistant_api.workflow.trello_test_generation import (
+    is_test_generation_eligible,
+)
 
 CALLBACK = "https://host.example/trello/webhook"
 SECRET = "app-secret"
+PULL_URL = "https://github.com/acme/taxi/pull/7"
 
 
 class Recorder:
@@ -26,14 +30,17 @@ class Recorder:
     def relevant(self, event):
         return event.kind == "card_moved" and event.list_after == "Ready for test"
 
-    def handle(self, event):
+    def eligible(self, event, card):
+        return is_test_generation_eligible(event, card)
+
+    def handle(self, event, card=None):
         self.handled.append(event)
         return "done"
 
 
-def body(after="Ready for test"):
+def body(before="In Progress", after="Ready for test"):
     return json.dumps({"action": {"id": "a1", "type": "updateCard", "data": {
-        "card": {"id": "c1"}, "listBefore": {"name": "in progress"}, "listAfter": {"name": after}}}}).encode()
+        "card": {"id": "c1"}, "listBefore": {"name": before}, "listAfter": {"name": after}}}}).encode()
 
 
 @pytest.fixture
@@ -47,7 +54,11 @@ def received(monkeypatch):
     app = FastAPI()
     app.include_router(route.router)
     board = MemoryBoard()
-    board.add_card(Card("c1", "TX-101: Example", "", "To Do", (), ()))
+    board.add_card(Card(
+        "c1", "TX-101: Example", "", "Ready for test",
+        ("TC_Gen_Completed", "Refinement_Completed"),
+        (Attachment("PR", PULL_URL),),
+    ))
     runtime = TrelloRuntime(recorder, SECRET, CALLBACK, board=board)
     app.dependency_overrides[route.get_trello] = lambda: runtime
     return TestClient(app), recorder, app
@@ -59,7 +70,7 @@ def post(client, payload, secret=SECRET, callback=CALLBACK, header="x-trello-web
                                 "content-type": "application/json"})
 
 
-def test_a_signed_relevant_event_is_accepted_and_handled(received):
+def test_an_eligible_ready_for_test_event_is_accepted_and_handled(received):
     client, recorder, _ = received
 
     response = post(client, body())
@@ -73,6 +84,7 @@ def test_draft_to_to_do_is_queued_without_legacy_review(received, monkeypatch, c
     from unittest.mock import Mock
 
     client, recorder, _ = received
+    _runtime_for(received).board.update_labels("c1", remove=("Refinement_Completed",))
     queue = Mock()
     queue.enqueue.return_value = "queued"
     monkeypatch.setenv("TRELLO_REVIEW_ENABLED", "true")
@@ -96,7 +108,7 @@ def test_draft_to_to_do_is_ignored_when_card_is_refined(received, monkeypatch):
     monkeypatch.setenv("TRELLO_REVIEW_ENABLED", "true")
     monkeypatch.setattr(route, "get_trello_review_queue", lambda: queue)
     runtime = app.dependency_overrides[route.get_trello]()
-    runtime.board.update_labels("c1", add=("Refined",))
+    runtime.board.update_labels("c1", add=("Refinement_Completed",))
     payload = json.dumps({"action": {"id": "a7", "type": "updateCard", "data": {
         "card": {"id": "c1"}, "listBefore": {"name": "Draft"},
         "listAfter": {"name": "To Do"}}}}).encode()
@@ -147,20 +159,59 @@ def test_manual_generation_requires_hybrid_retrieval(received):
     pipeline.enqueue.assert_not_called()
 
 
-def test_legacy_in_progress_to_ready_for_test_flow_is_not_dispatched(received):
+def test_ready_for_test_is_ignored_when_required_labels_are_missing(received):
     client, recorder, _ = received
     payload = json.dumps({"action": {"id": "a4", "type": "updateCard", "data": {
         "card": {"id": "c1"}, "listBefore": {"name": "In Progress"},
         "listAfter": {"name": "Ready for test"}}}}).encode()
+    runtime = _runtime_for(received)
+    runtime.board.update_labels("c1", remove=("TC_Gen_Completed",))
 
     assert post(client, payload).json() == {"status": "ignored"}
     assert recorder.handled == []
 
 
-def test_human_approved_label_does_not_trigger_legacy_pr_test_writing(received):
+def _runtime_for(received):
+    return received[2].dependency_overrides[route.get_trello]()
+
+
+def test_ready_for_test_is_ignored_when_zero_or_multiple_prs_are_attached(received):
+    client, recorder, _ = received
+    runtime = _runtime_for(received)
+    original = runtime.board.card("c1")
+    for attachments in ((), (Attachment("PR 1", PULL_URL), Attachment(
+            "PR 2", "https://github.com/acme/taxi/pull/8"))):
+        runtime.board.add_card(Card(
+            original.id, original.name, original.desc, original.list_name,
+            original.labels, attachments,
+        ))
+
+        assert post(client, body()).json() == {"status": "ignored"}
+
+    assert recorder.handled == []
+
+
+def test_ready_for_test_returns_503_when_card_eligibility_cannot_be_read(
+    received, monkeypatch
+):
+    client, recorder, _ = received
+    runtime = _runtime_for(received)
+
+    def fail_read(_):
+        raise TrelloError("Trello unavailable")
+
+    monkeypatch.setattr(runtime.board, "card", fail_read)
+
+    response = post(client, body())
+
+    assert response.status_code == 503
+    assert recorder.handled == []
+
+
+def test_refinement_label_alone_does_not_trigger_test_generation(received):
     client, recorder, _ = received
     payload = json.dumps({"action": {"id": "a5", "type": "addLabelToCard", "data": {
-        "card": {"id": "c1"}, "label": {"name": "Refined"}}}}).encode()
+        "card": {"id": "c1"}, "label": {"name": "Refinement_Completed"}}}}).encode()
 
     assert post(client, payload).json() == {"status": "ignored"}
     assert recorder.handled == []

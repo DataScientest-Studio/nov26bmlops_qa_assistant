@@ -87,7 +87,7 @@ class PipelineHistoryState(TypedDict, total=False):
     history: Annotated[list[dict], add]
 
 
-# Trello trigger: code review, test scenarios and generated tests.
+# Legacy review/scenario output and direct ticket-to-pytest output.
 class ReviewNote(BaseModel):
     severity: Literal["info", "risk", "blocker"]
     criterion_id: str | None
@@ -192,6 +192,44 @@ class GeneratedTests(BaseModel):
         for key in ("tests", "left_out"):
             if isinstance(data.get(key), list):
                 data[key] = [item for item in data[key] if isinstance(item, dict | BaseModel)]
+        data.setdefault("left_out", [])
+        return data
+
+
+class GeneratedCriterionTest(BaseModel):
+    criterion_id: str = Field(pattern=r"^AC-\d+-\d+$")
+    code: str = Field(min_length=1)
+
+
+class OmittedCriterion(BaseModel):
+    criterion_id: str = Field(pattern=r"^AC-\d+-\d+$")
+    reason: str = Field(min_length=1)
+
+    @field_validator("reason")
+    @classmethod
+    def require_nonblank_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+
+class GeneratedCriterionTests(BaseModel):
+    imports: list[str]
+    tests: list[GeneratedCriterionTest]
+    left_out: list[OmittedCriterion]
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_stray_items(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = {**data}
+        for key in ("tests", "left_out"):
+            if isinstance(data.get(key), list):
+                data[key] = [
+                    item for item in data[key] if isinstance(item, dict | BaseModel)
+                ]
         data.setdefault("left_out", [])
         return data
 
