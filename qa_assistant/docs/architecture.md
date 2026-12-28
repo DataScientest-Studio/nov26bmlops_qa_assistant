@@ -1,9 +1,10 @@
 # QA Assistant Component Diagram
 
 This diagram summarizes the components involved in the
-[use cases](./use-cases.md). The TaxiFare source is context for the assistant;
-the assistant does not run its generated tests. GitHub Actions runs tests on a
-PR checkout, and a human reviews the result.
+[use cases](./use-cases.md); see also the
+[Trello sequence diagrams](./sequence-diagrams.md). The TaxiFare source is
+context for the assistant; the assistant does not run its generated tests.
+GitHub Actions runs tests on a PR checkout, and a human reviews the result.
 
 ```mermaid
 flowchart LR

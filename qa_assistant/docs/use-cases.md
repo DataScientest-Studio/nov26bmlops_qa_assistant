@@ -4,7 +4,8 @@ This catalogue describes the workflows implemented in the QA Assistant. Some
 integrations and model-backed features require explicit configuration; the
 legacy code tools are hidden in the UI by default. See the
 [assistant documentation](../README.QA_ASSISTANT.md) for setup and limitations,
-and the [component diagram](./architecture.md) for the system overview.
+the [component diagram](./architecture.md) for the system overview, and the
+[sequence diagrams](./sequence-diagrams.md) for the main Trello workflows.
 
 ## Users and interface
 
@@ -24,7 +25,7 @@ Sources: [Streamlit application](../frontend/app.py),
 | ID | Use case | Trigger and outcome |
 | --- | --- | --- |
 | UC-06 | Review a catalogue ticket | A user requests a review in Streamlit. The ticket comes from the local catalogue, not directly from GitHub. |
-| UC-07 | Review a Trello card | A card moves from Draft to To Do. If it does not have `Refinement_Completed` and Trello review is enabled, the assistant queues a review. |
+| [UC-07](./sequence-diagrams.md#uc-07-review-a-trello-card) | Review a Trello card | A card moves from Draft to To Do. If it does not have `Refinement_Completed` and Trello review is enabled, the assistant queues a review. |
 | UC-08 | Review a GitHub Project issue | An issue moves from Draft to Backlog in the configured project. If GitHub review is enabled, the assistant queues a review. |
 | UC-09 | Validate ticket format | An invalid title or missing required ticket content produces a format reminder instead of a model review. |
 | UC-10 | Identify clarification questions | When model-backed review is enabled, the model assesses ticket requirements against retrieved specification context and returns findings and questions. |
@@ -44,7 +45,7 @@ Sources: [Trello webhook](../backend/api/assistant_api/routes/trello.py),
 
 | ID | Use case | Trigger and outcome |
 | --- | --- | --- |
-| UC-15 | Generate manual test cases | A card with `Refinement_Completed` moves from To Do to In Progress. The assistant generates draft cases for uncovered acceptance criteria; hybrid RAG is required. |
+| [UC-15](./sequence-diagrams.md#uc-15-generate-manual-test-cases) | Generate manual test cases | A card with `Refinement_Completed` moves from To Do to In Progress. The assistant generates draft cases for uncovered acceptance criteria; hybrid RAG is required. |
 | UC-16 | Handle a missing prerequisite | If `Refinement_Completed` is missing, generation is skipped and the card receives retry guidance. |
 | UC-17 | Reuse existing coverage | If approved cases associated with the ticket already cover every criterion, no new draft is generated and the card receives an explanation. |
 | UC-18 | Review and approve a draft | A QA user reviews, edits, and approves draft cases in Streamlit. |
@@ -59,7 +60,7 @@ Sources: [manual test-case workflow](../README.QA_ASSISTANT.md#manual-test-cases
 
 | ID | Use case | Trigger and outcome |
 | --- | --- | --- |
-| UC-22 | Start test generation | A card moves from In Progress to Ready for test with `TC_Gen_Completed`, `Refinement_Completed`, and exactly one valid GitHub PR attachment. |
+| [UC-22](./sequence-diagrams.md#uc-22-generate-pytest-tests-from-an-attached-pr) | Start test generation | A card moves from In Progress to Ready for test with `TC_Gen_Completed`, `Refinement_Completed`, and exactly one valid GitHub PR attachment. |
 | UC-23 | Collect PR and RAG context | The assistant gathers acceptance criteria, the attached PR's diff and head source, and retrieved specification and test context. |
 | UC-24 | Generate tests per criterion | The writer produces pytest tests or a reason for omitting each acceptance criterion. |
 | UC-25 | Validate generated code | The assistant checks syntax, names, criterion IDs, and disallowed operations; certain invalid outputs get one correction attempt. |

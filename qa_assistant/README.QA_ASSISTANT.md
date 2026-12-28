@@ -10,9 +10,10 @@ optimal, the pipeline generates and explains tests; otherwise, it returns the
 analysis only. Model responses may vary and generated code should be reviewed
 before use.
 
-See the [use-case catalogue](./docs/use-cases.md) and
-[component diagram](./docs/architecture.md) for an overview of the workflows
-and their supporting services.
+See the [use-case catalogue](./docs/use-cases.md),
+[component diagram](./docs/architecture.md), and
+[Trello sequence diagrams](./docs/sequence-diagrams.md) for an overview of the
+workflows and their supporting services.
 
 ## Project structure
 
