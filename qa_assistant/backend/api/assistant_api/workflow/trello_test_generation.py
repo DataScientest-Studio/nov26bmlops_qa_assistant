@@ -31,6 +31,8 @@ from backend.api.assistant_api.workflow.acceptance import (
     ticket_id_of,
 )
 from backend.api.assistant_api.workflow.generation_support import (
+    ALLOWED_IMPORTS,
+    PATCHABLE_IMPORTS,
     DIFF_LIMIT,
     MESSAGE_LIMIT,
     SOURCE_FILE_LIMIT,
@@ -49,6 +51,7 @@ from backend.api.assistant_api.workflow.generation_support import (
 )
 
 logger = logging.getLogger("qa_assistant.trello")
+BARE_MODULE = re.compile(r"[A-Za-z_]\w*(\.\w+)*(\s+as\s+\w+)?")
 
 REFINEMENT_LABEL = "Refinement_Completed"
 TEST_GEN_ERROR = "Test_Gen_Error"
@@ -208,6 +211,7 @@ def _request_for_criterion(
     request = {
         "card": {"title": card.name, "description": description},
         "acceptance_criteria": [criterion],
+        "allowed_imports": sorted(ALLOWED_IMPORTS | PATCHABLE_IMPORTS),
         "approved_test_cases": [
             {
                 "case_id": item["case_id"],
@@ -601,21 +605,30 @@ class TrelloTestGeneration:
         case_ids = {criterion["criterion_id"]: {item["case_id"] for item in cases}}
         result = self._tests.write(request(generated))
         try:
-            validate_criterion_tests(result, batch, require_tests=False, case_ids=case_ids)
-        except (MissingGeneratedNames, InvalidGeneratedTestShape) as exc:
-            if isinstance(exc, MissingGeneratedNames) and exc.names == {"pytest"}:
-                result = result.model_copy(update={"imports": [*result.imports, "import pytest"]})
-            else:
-                feedback = {"problems_to_fix": [str(exc)]}
-                try:
-                    repair_request = request(
-                        generated, {**feedback, "previous_answer": result.model_dump()}
+            try:
+                validate_criterion_tests(result, batch, require_tests=False, case_ids=case_ids)
+            except (MissingGeneratedNames, InvalidGeneratedTestShape) as exc:
+                if isinstance(exc, MissingGeneratedNames) and exc.names == {"pytest"}:
+                    result = result.model_copy(
+                        update={"imports": [*result.imports, "import pytest"]}
                     )
-                except TestRequestBudgetExceeded:
-                    logger.info("Regenerating tests without oversized previous answer")
-                    repair_request = request(generated, feedback)
-                result = self._tests.write(repair_request)
-            validate_criterion_tests(result, batch, require_tests=False, case_ids=case_ids)
+                else:
+                    feedback = {"problems_to_fix": [str(exc)]}
+                    try:
+                        repair_request = request(
+                            generated, {**feedback, "previous_answer": result.model_dump()}
+                        )
+                    except TestRequestBudgetExceeded:
+                        logger.info("Regenerating tests without oversized previous answer")
+                        repair_request = request(generated, feedback)
+                    result = self._tests.write(repair_request)
+                validate_criterion_tests(result, batch, require_tests=False, case_ids=case_ids)
+        except WorkflowError as exc:
+            # A refused answer costs its own criterion only; none of its code is used.
+            logger.warning("Generated tests refused criterion_id=%s", criterion["criterion_id"])
+            return GeneratedCriterionTests(imports=[], tests=[], left_out=[
+                {"criterion_id": criterion["criterion_id"], "reason": str(exc)[:300]}
+            ])
         return result
 
     def _publish(
@@ -684,7 +697,9 @@ def validate_criterion_tests(
 ) -> tuple[list[GeneratedCriterionTest], list[str], list[dict[str, str]]]:
     criterion_ids = {item["criterion_id"] for item in criteria}
     imports: list[str] = []
-    for line in generated.imports:
+    for entry in generated.imports:
+        # Models often list a module name without the keyword; the result is checked below.
+        line = f"import {entry.strip()}" if BARE_MODULE.fullmatch(entry.strip()) else entry
         try:
             tree = ast.parse(line)
         except SyntaxError as exc:
@@ -692,9 +707,15 @@ def validate_criterion_tests(
         if not tree.body or not all(
             isinstance(node, ast.Import | ast.ImportFrom) for node in tree.body
         ):
-            raise WorkflowError("The generated imports contain something other than imports")
+            raise InvalidGeneratedTestShape(
+                f"The generated imports contain something other than imports: {line[:80]!r}"
+            )
         if bad := unsafe_use(tree):
-            raise WorkflowError(f"A generated import uses {bad!r}, which is not allowed")
+            # Nothing has run, and the corrected answer passes the same filter.
+            raise InvalidGeneratedTestShape(
+                f"A generated import uses {bad!r}, which is not allowed; "
+                "use pytest fixtures such as monkeypatch and tmp_path instead"
+            )
         imports.append(line.strip())
 
     tests: list[GeneratedCriterionTest] = []

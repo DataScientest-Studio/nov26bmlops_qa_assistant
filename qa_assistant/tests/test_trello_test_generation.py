@@ -304,7 +304,11 @@ def test_a_stored_job_is_run_after_a_restart(setup):
     "import os\n",
     "from os import environ\n",
     "import subprocess\n",
-    "import requests\n",
+    "import requests as http\n",
+    "from requests import get\n",
+    "import requests\ndef test_a():\n    requests.get('http://x')\n",
+    "def test_a():\n    send = flow.requests.get\n    send('http://x')\n",
+    "def test_a(monkeypatch):\n    monkeypatch.setattr(flow, 'x', flow.requests.get)\n",
     "from services.pipeline.flow import requests\n",
     "def test_a():\n    __import__('os')\n",
     "def test_a():\n    open('.env').read()\n",
@@ -320,6 +324,8 @@ def test_unsafe_code_is_named(code):
 
 @pytest.mark.parametrize("code", [
     "import json\nfrom services.pipeline import flow\n",
+    "import requests\ndef test_a(monkeypatch):\n    monkeypatch.setattr(requests, 'get', fake)\n",
+    "def test_a():\n    raise flow.requests.exceptions.ConnectionError('down')\n",
     "def test_a(monkeypatch, tmp_path):\n    monkeypatch.setattr(flow.requests, 'get', fake)\n",
     "def test_a(monkeypatch):\n    monkeypatch.setenv('API_URL', 'x')\n",
 ])
@@ -405,7 +411,7 @@ def test_other_missing_names_are_repaired_once_within_budget(setup, repair_succe
     assert "missing" in repair["problems_to_fix"][0]
     assert "assert missing == 1" in repair["previous_answer"]["tests"][0]["code"]
     assert _payload_size(repair) <= REQUEST_PAYLOAD_BYTES
-    assert len(writer.calls) == (3 if repair_succeeds else 2)
+    assert len(writer.calls) == 3  # the second criterion is still attempted
 
 
 @pytest.mark.parametrize("repair_succeeds", [True, False])
@@ -441,7 +447,7 @@ def test_non_test_top_level_code_is_repaired_once_before_publication(setup, repa
     assert len(setup.pulls.published) == (1 if repair_succeeds else 0)
     assert "only top-level test functions" in writer.calls[1]["problems_to_fix"][0]
     assert _payload_size(writer.calls[1]) <= REQUEST_PAYLOAD_BYTES
-    assert len(writer.calls) == (3 if repair_succeeds else 2)
+    assert len(writer.calls) == 3  # the second criterion is still attempted
 
 
 def test_large_invalid_answer_is_regenerated_without_exceeding_request_budget(setup):
@@ -483,7 +489,10 @@ def test_forbidden_operations_are_not_retried_or_published(setup):
         left_out=[],
     )
     assert setup.automation.handle(setup.event) == "failed"
-    assert len(setup.writer.calls) == 1
+    # One call per criterion: the refused answer is not asked for again.
+    assert [c["acceptance_criteria"][0]["criterion_id"] for c in setup.writer.calls] == [
+        "AC-107-1", "AC-107-2",
+    ]
     assert not setup.pulls.published
 
 
@@ -732,3 +741,94 @@ def test_test_output_must_account_for_every_ticket_criterion():
                 {"criterion_id": "AC-107-2", "text": "Criterion two."},
             ],
         )
+
+
+def test_code_in_the_imports_list_gets_one_correction_attempt(setup):
+    setup.cases.items = [approved_case("AC-107-1")]
+
+    class Writer:
+        def __init__(self):
+            self.calls = []
+
+        def write(self, data):
+            self.calls.append(data)
+            extra = [] if "problems_to_fix" in data else ["value = 1"]
+            return GeneratedCriterionTests(
+                imports=["import pytest", *extra],
+                tests=[{"criterion_id": "AC-107-1", "case_id": "TC-01", "code": TEST_CODE}],
+                left_out=[],
+            )
+
+    writer = Writer()
+    setup.automation._tests = writer
+
+    assert setup.automation.handle(setup.event) == "tests_ready"
+    assert "something other than imports" in writer.calls[1]["problems_to_fix"][0]
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+def test_a_refused_import_gets_one_correction_and_stays_refused(setup, corrected):
+    setup.cases.items = [approved_case("AC-107-1")]
+
+    class Writer:
+        def __init__(self):
+            self.calls = []
+
+        def write(self, data):
+            self.calls.append(data)
+            fixed = corrected and "problems_to_fix" in data
+            return GeneratedCriterionTests(
+                imports=["import pytest"] if fixed else ["import pytest", "import subprocess"],
+                tests=[{"criterion_id": "AC-107-1", "case_id": "TC-01", "code": TEST_CODE}],
+                left_out=[],
+            )
+
+    writer = Writer()
+    setup.automation._tests = writer
+
+    assert setup.automation.handle(setup.event) == ("tests_ready" if corrected else "failed")
+    assert len(writer.calls) == 2
+    assert len(setup.pulls.published) == (1 if corrected else 0)
+
+
+def test_a_refused_criterion_does_not_discard_the_others(setup):
+    class Writer:
+        def write(self, data):
+            criterion_id = data["acceptance_criteria"][0]["criterion_id"]
+            code = TEST_CODE
+            if criterion_id == "AC-107-2":
+                code = "def test_other():\n    open('.env')\n"
+            return GeneratedCriterionTests(
+                imports=["import pytest"],
+                tests=[{"criterion_id": criterion_id, "case_id": CASE[criterion_id],
+                        "code": code}],
+                left_out=[],
+            )
+
+    setup.automation._tests = Writer()
+
+    assert setup.automation.handle(setup.event) == "tests_ready"
+    content = setup.pulls.published[0]["files"]["tests/test_tx_107_acceptance_criteria.py"]
+    assert "AC-107-1" in content and "open(" not in content
+    assert "AC-107-2 was left out: A generated test uses 'open'" in setup.board.comments[-1][1]
+
+
+def _listed(imports):
+    return GeneratedCriterionTests(
+        imports=imports,
+        tests=[{"criterion_id": "AC-1-1", "code": "def test_a():\n    assert flow and pytest\n"}],
+        left_out=[],
+    )
+
+
+def test_bare_module_names_become_import_statements():
+    _, imports, _ = validate_criterion_tests(
+        _listed(["pytest", "services.pipeline.flow as flow"]), [{"criterion_id": "AC-1-1"}]
+    )
+    assert imports == ["import pytest", "import services.pipeline.flow as flow"]
+
+
+@pytest.mark.parametrize("entry", ["os", "subprocess as pytest", "print('x')"])
+def test_a_bare_name_still_passes_the_filter(entry):
+    with pytest.raises(WorkflowError):
+        validate_criterion_tests(_listed(["pytest", entry]), [{"criterion_id": "AC-1-1"}])

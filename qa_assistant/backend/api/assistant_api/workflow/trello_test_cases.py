@@ -469,13 +469,15 @@ def _validate_generated_cases(
             reason = f"criterion text does not match {criterion_id}"
         else:
             basis_lines = [_source_line(line) for line in case.basis.splitlines() if line.strip()]
-            if normalized_text(canonical_text) not in basis_lines:
-                reason = f"basis does not quote the canonical text of {criterion_id}"
-            elif any(
+            if any(
                 line != normalized_text(canonical_text) and line not in specification_lines
                 for line in basis_lines
             ):
                 reason = "basis includes text outside the ticket and referenced specification"
+            elif normalized_text(canonical_text) not in basis_lines:
+                # Models often quote only the specification. The criterion itself is
+                # already checked above, so it is added rather than losing the case.
+                case = case.model_copy(update={"basis": f"{canonical_text}\n{case.basis}"})
 
         if reason is None:
             for literal in ERROR_LITERAL_PATTERN.findall(

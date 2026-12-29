@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from backend.adapters.trello.client import MemoryBoard
 from backend.adapters.trello.models import BoardEvent, Card
 from backend.api.assistant_api.core.schemas import (
@@ -13,6 +15,7 @@ from backend.api.assistant_api.store.manual_test_cases import ManualTestCaseStor
 from backend.api.assistant_api.workflow.trello_test_cases import (
     BLOCKED_LABEL,
     ManualTestCasePipeline,
+    _validate_generated_cases,
     REVIEW_ERROR_LABEL,
     TEST_CASES_GENERATING_LABEL,
     TEST_CASES_GENERATED_LABEL,
@@ -494,3 +497,23 @@ def test_approval_indexes_a_searchable_test_case_chunk(tmp_path):
     assert index.chunks[0].kind == ChunkKind.TEST_CASE
     assert index.chunks[0].test_case_id == draft["case_id"]
     assert store.get_case(draft["case_id"])["index_state"] == "indexed"
+
+
+@pytest.mark.parametrize("basis,accepted", [
+    ("- month must be 1 to 12.", True),
+    ("- month must be 1 to 12.\n- something the sources never say", False),
+])
+def test_a_basis_quoting_only_the_specification_gets_the_criterion_added(basis, accepted):
+    generated = ManualTestCaseSet(cases=[ManualTestCase(
+        title="Month bounds", level="integration", criterion_id="AC-107-1", criterion=AC107_1,
+        preconditions=[], steps=["Call ingest with month 13"], expected="The run fails.",
+        basis=basis,
+    )], questions=[])
+
+    cases, warnings = _validate_generated_cases(
+        generated, {"AC-107-1": AC107_1}, ["- month must be 1 to 12."]
+    )
+
+    assert bool(cases) is accepted and bool(warnings) is not accepted
+    if accepted:
+        assert cases[0].basis.splitlines() == [AC107_1, basis]
