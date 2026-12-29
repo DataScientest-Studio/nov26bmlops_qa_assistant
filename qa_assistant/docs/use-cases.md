@@ -60,7 +60,7 @@ Sources: [manual test-case workflow](../README.QA_ASSISTANT.md#manual-test-cases
 
 | ID | Use case | Trigger and outcome |
 | --- | --- | --- |
-| [UC-22](./sequence-diagrams.md#uc-22-generate-pytest-tests-from-an-attached-pr) | Start test generation | A card moves from In Progress to Ready for test with `Refinement_Completed`, exactly one GitHub PR attachment and at least one approved case. |
+| [UC-22](./sequence-diagrams.md#uc-22-generate-pytest-tests-from-approved-cases) | Start test generation | A card moves from In Progress to Ready for test with `Refinement_Completed`, exactly one GitHub PR attachment and at least one approved case. |
 | UC-23 | Collect PR and RAG context | The assistant gathers acceptance criteria, approved cases, the attached PR's diff and head source, and retrieved specification and test context. |
 | UC-24 | Generate tests per criterion | The writer produces pytest tests that follow the approved cases, or a reason for omitting a criterion. |
 | UC-25 | Validate generated code | The assistant checks syntax, names, criterion and case IDs, and disallowed operations; certain invalid outputs get one correction attempt. |

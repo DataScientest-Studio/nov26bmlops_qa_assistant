@@ -1118,6 +1118,8 @@ login and without the application running. A separate Prometheus and Grafana
 hold the invented data, so the real monitoring on port 3000 is untouched. None
 of the numbers are measurements; the dashboard titles say so. The data covers
 the past 7 and next 5 hours; run the command again to regenerate it.
+See the [synthetic demo diagram](docs/synthetic-monitoring-demo.md) for its
+components and separation from the real stack.
 
 `make demo-dashboards INCIDENT=1` adds an invented outage in the last 45 minutes
 so that all six alerts fire, within about a minute. The demo copy of the rules
