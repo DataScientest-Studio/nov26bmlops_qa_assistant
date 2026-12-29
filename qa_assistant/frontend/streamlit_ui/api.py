@@ -47,6 +47,23 @@ def api_get(endpoint: str):
     return read_response(response, authenticated=True)
 
 
+def api_patch(base_url: str, endpoint: str, payload: dict, authenticated: bool = False):
+    headers = {}
+    if authenticated:
+        headers["Authorization"] = f"Bearer {st.session_state.token}"
+    try:
+        response = requests.patch(
+            f"{base_url}{endpoint}",
+            json=payload,
+            headers=headers,
+            timeout=(5, 30),
+        )
+    except requests.RequestException:
+        st.error("Could not reach the service. Make sure the services are running.")
+        return None
+    return read_response(response, authenticated)
+
+
 def read_response(response, authenticated: bool):
     if authenticated and response.status_code == 401:
         st.session_state.clear()

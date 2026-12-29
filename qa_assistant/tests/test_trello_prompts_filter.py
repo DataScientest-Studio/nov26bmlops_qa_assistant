@@ -11,6 +11,9 @@ import pytest
 from backend.api.assistant_api.prompts.prompts import (
     code_review_prompt,
     scenario_prompt,
+    ticket_review_prompt_v2,
+    ticket_review_prompt_v3,
+    ticket_test_code_prompt,
     test_code_prompt,
 )
 
@@ -52,7 +55,11 @@ def test_the_filter_model_flags_an_injection_phrase_and_not_plain_prose():
     assert first_match("The change adds a source key and skips the second download.") is None
 
 
-@pytest.mark.parametrize("prompt", [code_review_prompt, scenario_prompt, test_code_prompt])
+@pytest.mark.parametrize(
+    "prompt",
+    [code_review_prompt, scenario_prompt, test_code_prompt, ticket_test_code_prompt,
+     ticket_review_prompt_v2, ticket_review_prompt_v3],
+)
 def test_our_instructions_stay_below_the_gateway_injection_filter(prompt):
     match = first_match(prompt.messages[0].format().content)
 

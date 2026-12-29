@@ -5,7 +5,7 @@ from typing import Any
 
 import requests
 
-from backend.adapters.trello.models import Attachment, Card, TrelloError
+from backend.adapters.trello.models import Attachment, Card, TrelloError, TrelloMissingLabelError
 
 API = "https://api.trello.com/1"
 
@@ -64,7 +64,7 @@ class TrelloClient:
         if name not in ids:
             ids = self._label_ids(refresh=True)
         if name not in ids:
-            raise TrelloError(f"The board has no label named {name!r}")
+            raise TrelloMissingLabelError(name)
         return ids[name]
 
     def _list_name(self, list_id: str) -> str:
@@ -80,7 +80,7 @@ class TrelloClient:
             "GET",
             f"/cards/{card_id}",
             params={
-                "fields": "name,desc,idList,labels,shortLink",
+                "fields": "name,desc,idList,labels,shortLink,shortUrl",
                 "attachments": "true",
                 "attachment_fields": "name,url",
             },
@@ -96,18 +96,49 @@ class TrelloClient:
                 for item in row.get("attachments", [])
             ),
             short_link=row.get("shortLink") or "",
+            url=row.get("shortUrl") or "",
         )
+
+    def _list_id(self, name: str) -> str:
+        rows = self._call(
+            "GET", f"/boards/{self._board_id}/lists", params={"filter": "open", "fields": "name"}
+        )
+        matches = [row["id"] for row in rows if row.get("name") == name]
+        if len(matches) != 1:
+            raise TrelloError(f"The board has {len(matches)} open lists named {name!r}")
+        return matches[0]
+
+    def move_card(self, card_id: str, list_name: str) -> None:
+        self._call("PUT", f"/cards/{card_id}", json={"idList": self._list_id(list_name)})
+
+    def cards_in_list(self, list_name: str) -> list[Card]:
+        rows = self._call(
+            "GET", f"/lists/{self._list_id(list_name)}/cards",
+            params={"filter": "open", "fields": "name,desc,shortLink,shortUrl"},
+        )
+        return [
+            Card(id=row["id"], name=row["name"], desc=row.get("desc") or "",
+                 list_name=list_name, labels=(), attachments=(),
+                 short_link=row.get("shortLink") or "", url=row.get("shortUrl") or "")
+            for row in rows
+        ]
 
     def update_labels(
         self, card_id: str, *, add: Sequence[str] = (), remove: Sequence[str] = ()
     ) -> None:
         current = set(self.card(card_id).labels)
-        for name in remove:
-            if name in current:
-                self._call("DELETE", f"/cards/{card_id}/idLabels/{self._label_id(name)}")
-        for name in add:
-            if name not in current:
-                self._call("POST", f"/cards/{card_id}/idLabels", json={"value": self._label_id(name)})
+        remove_ids = [self._label_id(name) for name in remove if name in current]
+        add_ids = [self._label_id(name) for name in add if name not in current]
+        for label_id in remove_ids:
+            self._call("DELETE", f"/cards/{card_id}/idLabels/{label_id}")
+        for label_id in add_ids:
+            self._call("POST", f"/cards/{card_id}/idLabels", json={"value": label_id})
+
+    def add_label_if_absent(self, card_id: str, label: str) -> bool:
+        if label in self.card(card_id).labels:
+            return False
+        self._call("POST", f"/cards/{card_id}/idLabels", json={"value": self._label_id(label)})
+        return True
 
     def set_description(self, card_id: str, text: str) -> None:
         self._call("PUT", f"/cards/{card_id}", json={"desc": text})
@@ -171,15 +202,28 @@ class MemoryBoard:
         card = self.card(card_id)
         for name in (*add, *remove):
             if self._known_labels and name not in self._known_labels:
-                raise TrelloError(f"The board has no label named {name!r}")
+                raise TrelloMissingLabelError(name)
         labels = [name for name in card.labels if name not in remove]
         labels += [name for name in add if name not in labels]
         self.label_history.append((card_id, tuple(add), tuple(remove)))
         self._cards[card_id] = Card(**{**card.__dict__, "labels": tuple(labels)})
 
+    def add_label_if_absent(self, card_id: str, label: str) -> bool:
+        if label in self.card(card_id).labels:
+            return False
+        self.update_labels(card_id, add=(label,))
+        return True
+
     def set_description(self, card_id: str, text: str) -> None:
         card = self.card(card_id)
         self._cards[card_id] = Card(**{**card.__dict__, "desc": text})
+
+    def move_card(self, card_id: str, list_name: str) -> None:
+        card = self.card(card_id)
+        self._cards[card_id] = Card(**{**card.__dict__, "list_name": list_name})
+
+    def cards_in_list(self, list_name: str) -> list[Card]:
+        return [card for card in self._cards.values() if card.list_name == list_name]
 
     def add_comment(self, card_id: str, text: str) -> None:
         self.card(card_id)

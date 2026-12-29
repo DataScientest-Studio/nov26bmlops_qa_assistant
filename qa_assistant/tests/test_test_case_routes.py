@@ -1,0 +1,107 @@
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.adapters.trello.models import BoardEvent
+from backend.api.assistant_api.core.schemas import ManualTestCase
+from backend.api.assistant_api.routes import test_cases as route
+from backend.api.assistant_api.store.database import Database
+from backend.api.assistant_api.store.manual_test_cases import ManualTestCaseStore
+
+
+def manual_case(title):
+    return ManualTestCase(
+        title=title,
+        level="integration",
+        criterion_id="AC-107-2",
+        criterion="Ingesting the same source twice does not duplicate data.",
+        preconditions=["A temporary SQLite database is configured."],
+        steps=["Ingest the source twice."],
+        expected="Only one copy of the rows is stored.",
+        basis="Ticket acceptance criterion AC-107-2.",
+    )
+
+
+def add_draft(store, action_id, card_id, ticket_id, title):
+    store.enqueue(BoardEvent(action_id, "card_moved", card_id, "qa"))
+    store.update_job(action_id, "processing")
+    store.save_generation(action_id, ticket_id, [manual_case(title)], [])
+    return store.list_cases("draft")[0]
+
+
+class FakePipeline:
+    def __init__(self, store):
+        self.store = store
+
+    def find_duplicates(self, case):
+        version, approved = self.store.approved_snapshot()
+        return version, [
+            {"case_id": approved[0]["case_id"], "reason": "Same behavior."}
+        ]
+
+
+def setup_api(tmp_path):
+    store = ManualTestCaseStore(Database(tmp_path / "workflow.sqlite3"))
+    app = FastAPI()
+    app.include_router(route.router)
+    app.dependency_overrides[route.get_current_user] = lambda: "qa"
+    app.dependency_overrides[route.get_case_store] = lambda: store
+    app.dependency_overrides[route.get_pipeline] = lambda: FakePipeline(store)
+    return TestClient(app), store
+
+
+def test_duplicate_review_returns_candidates_and_allows_linking(tmp_path):
+    client, store = setup_api(tmp_path)
+    first = add_draft(store, "action-1", "card-1", "TX-107", "Existing case")
+    pool_version, _ = store.approved_snapshot()
+    store.record_duplicate_review(first["case_id"], "qa", first["revision"], pool_version, [])
+    approved = store.approve(first["case_id"], "qa", first["revision"], pool_version)
+    second = add_draft(store, "action-2", "card-2", "TX-108", "Potential duplicate")
+
+    response = client.post(
+        f"/test-cases/{second['case_id']}/duplicates",
+        json={"revision": second["revision"]},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["matches"][0]["case_id"] == approved["case_id"]
+    assert data["matches"][0]["reason"] == "Same behavior."
+    linked = client.post(
+        f"/test-cases/{second['case_id']}/link-duplicate",
+        json={
+            "revision": second["revision"],
+            "reviewed_pool_version": data["pool_version"],
+            "target_case_id": approved["case_id"],
+        },
+    )
+    assert linked.status_code == 200
+    assert linked.json()["status"] == "linked"
+    linked_cases = client.get("/test-cases?status=linked")
+    assert linked_cases.status_code == 200
+    assert linked_cases.json()[0]["duplicate_case"]["case_id"] == approved["case_id"]
+
+
+def test_generation_history_route_is_not_captured_as_a_case_id(tmp_path):
+    client, store = setup_api(tmp_path)
+    add_draft(store, "action-1", "card-1", "TX-107", "Case")
+
+    response = client.get("/test-cases/generations")
+
+    assert response.status_code == 200
+    assert response.json()[0]["card_id"] == "card-1"
+    assert response.json()[0]["ticket_id"] == "TX-107"
+    assert response.json()[0]["created_at"]
+    assert response.json()[0]["case_count"] == 1
+
+
+def test_approval_route_does_not_require_a_duplicate_check(tmp_path):
+    client, store = setup_api(tmp_path)
+    draft = add_draft(store, "action-1", "card-1", "TX-107", "New case")
+
+    response = client.post(
+        f"/test-cases/{draft['case_id']}/approve",
+        json={"revision": draft["revision"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "approved"

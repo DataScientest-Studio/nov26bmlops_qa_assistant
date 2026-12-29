@@ -1,6 +1,6 @@
 """Render a stored ticket assessment as a GitHub issue comment."""
 
-from backend.api.assistant_api.domain.models import Review, ReviewStatus
+from backend.api.assistant_api.domain.models import Review, ReviewStatus, TicketFinding
 
 
 def render_format_comment(reason: str, delivery_id: str) -> str:
@@ -56,11 +56,15 @@ def render_review_comment(review: Review) -> str:
         raise ValueError("A completed model assessment is required for a GitHub comment")
 
     assessment = report.ticket_assessment
+    if report.ticket_review_prompt_version in {"v2", "v3"}:
+        return _render_concise_review(review)
+
     lines = [
         "## QA Assistant review",
         "",
         f"**Ticket:** {review.ticket_id}",
         f"**Status:** {review.status.value}",
+        *([f"**Prompt:** {report.ticket_review_prompt_version}"] if report.ticket_review_prompt_version else []),
         "",
         "### Summary",
         report.summary,
@@ -80,15 +84,7 @@ def render_review_comment(review: Review) -> str:
             "",
             f"**Question:** {finding.question}",
         ])
-        references = []
-        for evidence in finding.spec_evidence:
-            reference = evidence.source
-            if evidence.section:
-                reference += f" §{evidence.section}"
-            if evidence.line is not None:
-                reference += f" (line {evidence.line})"
-            if reference not in references:
-                references.append(reference)
+        references = _references(finding)
         if references:
             lines.append(f"**References:** {', '.join(references)}")
     questions = [criterion for criterion in report.criteria if criterion.question]
@@ -103,6 +99,59 @@ def render_review_comment(review: Review) -> str:
         lines.extend(["", "### Related completed tickets"])
         for ticket in report.related_done_tickets:
             lines.append(f"- [{ticket.ticket_id}]({ticket.issue_url})")
+    lines.extend([
+        "",
+        "> AI-generated review; human verification is required. "
+        "No findings does not prove the ticket is complete or correct.",
+        "",
+        f"<!-- qa-assistant-review:{review.id} -->",
+    ])
+    return "\n".join(lines)
+
+
+def _references(finding: TicketFinding) -> list[str]:
+    references = []
+    for evidence in finding.spec_evidence:
+        reference = evidence.source
+        if evidence.section:
+            reference += f" §{evidence.section}"
+        if evidence.line is not None:
+            reference += f" (line {evidence.line})"
+        if reference not in references:
+            references.append(reference)
+    return references
+
+
+def _render_concise_review(review: Review) -> str:
+    report = review.report
+    assert report is not None and report.ticket_assessment is not None
+    assessment = report.ticket_assessment
+    lines = [
+        "## QA Assistant review",
+        f"**Ticket:** {review.ticket_id} | **Status:** {review.status.value} | "
+        f"**Prompt:** {report.ticket_review_prompt_version}",
+        "",
+        assessment.summary,
+        "",
+        "### Clarifications",
+    ]
+    if not assessment.findings and not any(item.question for item in report.criteria):
+        lines.append("No clarification questions were reported.")
+    for finding in assessment.findings:
+        target = finding.criterion_id or "Ticket"
+        lines.append(f"- **{target} ({finding.category}):** {finding.explanation} {finding.question}")
+        references = _references(finding)
+        if references:
+            lines.append(f"  - References: {', '.join(references)}")
+    for criterion in report.criteria:
+        if criterion.question:
+            lines.append(f"- **{criterion.criterion_id} (rule):** {criterion.question}")
+    if report.notes:
+        lines.extend(["", "### Review notes"])
+        lines.extend(f"- {note}" for note in report.notes)
+    if report.related_done_tickets:
+        links = ", ".join(f"[{ticket.ticket_id}]({ticket.issue_url})" for ticket in report.related_done_tickets)
+        lines.extend(["", f"**Related completed tickets:** {links}"])
     lines.extend([
         "",
         "> AI-generated review; human verification is required. "

@@ -12,8 +12,9 @@ from backend.api.assistant_api.core.schemas import (
     ScenarioSet,
 )
 
-LABELS = ("Reviewing", "Test_Cases_Generating", "Test_Cases_Generated", "Human_Approved",
-          "Test_Generating", "Test_Generated", "Review_Error", "blocked", "Answers_Provided")
+LABELS = ("Reviewing", "TC_Gen_In_Progress", "TC_Gen_Completed", "Refinement_Completed",
+          "Test_Gen_In_Progress", "Test_Gen_Completed", "Test_Gen_Error",
+          "Review_Error", "blocked", "Answers_Provided")
 PULL_URL = "https://github.com/acme/taxi/pull/7"
 DESCRIPTION = (
     "### Story\n\nAs a data engineer, I want ingestion to be safe to retry.\n\n"

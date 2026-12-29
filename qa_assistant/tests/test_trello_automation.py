@@ -39,12 +39,12 @@ class Setup:
             test_writer=self.tests, actions=self.actions, spec=spec, secrets=("SECRET-TOKEN",))
         self.counter = 0
 
-    def move(self, before="in progress", after="Ready for test"):
+    def move(self, before="In Progress", after="Ready for test"):
         self.counter += 1
         return self.automation.handle(BoardEvent(
             f"m{self.counter}", "card_moved", "c1", "salar", list_before=before, list_after=after))
 
-    def approve(self, member="serhat", label="Human_Approved"):
+    def approve(self, member="serhat", label="Refinement_Completed"):
         self.counter += 1
         return self.automation.handle(BoardEvent(
             f"l{self.counter}", "label_added", "c1", member, label=label))
@@ -66,13 +66,13 @@ def setup(tmp_path):
 def test_a_card_moved_to_ready_for_test_is_reviewed_and_gets_scenarios(setup):
     assert setup.move() == "scenarios_ready"
 
-    assert setup.labels == {"Test_Cases_Generated"}
+    assert setup.labels == {"TC_Gen_Completed"}
     transitions = [(add, remove) for _, add, remove in setup.board.label_history]
     assert [add for add, _ in transitions if add] == [
-        ("Reviewing",), ("Test_Cases_Generating",), ("Test_Cases_Generated",)]
+        ("Reviewing",), ("TC_Gen_In_Progress",), ("TC_Gen_Completed",)]
     assert setup.card.desc.startswith("### Story")
     assert SECTION_TITLE in setup.card.desc and "### S1 Month 13 is refused" in setup.card.desc
-    assert "Human_Approved" in setup.board.comments[-1][1]
+    assert "Refinement_Completed" in setup.board.comments[-1][1]
 
 
 def test_the_model_receives_the_card_and_the_diff_as_data(setup):
@@ -86,18 +86,34 @@ def test_the_model_receives_the_card_and_the_diff_as_data(setup):
 
 def test_other_moves_and_other_labels_are_ignored(setup):
     assert setup.move(before="To Do") == "ignored"
+    assert setup.move(before="in progress") == "ignored"
     assert setup.move(after="Done") == "ignored"
     assert setup.approve(label="Reviewing") == "ignored"
     assert setup.board.label_history == [] and setup.reviewer.calls == []
 
 
 def test_a_duplicate_delivery_is_handled_once(setup):
-    event = BoardEvent("same", "card_moved", "c1", "salar", list_before="in progress",
+    event = BoardEvent("same", "card_moved", "c1", "salar", list_before="In Progress",
                        list_after="Ready for test")
 
     assert setup.automation.handle(event) == "scenarios_ready"
     assert setup.automation.handle(event) == "duplicate"
     assert len(setup.reviewer.calls) == 1
+
+
+def test_legacy_automation_logs_start_completion_and_duplicates(setup, caplog):
+    import logging
+
+    event = BoardEvent("same", "card_moved", "c1", "salar", list_before="In Progress",
+                       list_after="Ready for test")
+    with caplog.at_level(logging.INFO, logger="qa_assistant.trello"):
+        setup.automation.handle(event)
+        setup.automation.handle(event)
+    assert "Trello automation started action_id=same card_id=c1" in caplog.text
+    assert "Trello PR review started card_id=c1" in caplog.text
+    assert "Trello scenario generation started card_id=c1" in caplog.text
+    assert "Trello automation completed action_id=same card_id=c1 outcome=scenarios_ready" in caplog.text
+    assert "Trello automation duplicate action_id=same card_id=c1" in caplog.text
 
 
 def test_a_card_without_a_pull_request_gets_an_error_label_and_a_clear_comment(tmp_path):
@@ -129,12 +145,21 @@ def test_a_pull_request_on_another_host_is_not_used(tmp_path):
 
 def test_a_second_review_replaces_the_section_and_resets_the_labels(setup):
     setup.move()
-    setup.board.update_labels("c1", add=("Human_Approved",))
+    setup.board.update_labels("c1", add=("Refinement_Completed",))
 
     setup.move()
 
     assert setup.card.desc.count(SECTION_TITLE) == 1
-    assert setup.labels == {"Test_Cases_Generated"}
+    assert setup.labels == {"TC_Gen_Completed"}
+
+
+def test_legacy_automation_preserves_format_error_through_review_and_test_generation(tmp_path):
+    setup = Setup(tmp_path, the_card=card(labels=("Format_Error",)))
+
+    assert setup.move() == "scenarios_ready"
+    assert "Format_Error" in setup.labels
+    assert setup.approve() == "tests_ready"
+    assert "Format_Error" in setup.labels
 
 
 def test_a_card_that_is_already_being_reviewed_is_left_alone(tmp_path):
@@ -152,7 +177,7 @@ def test_ambiguous_criteria_give_questions_and_no_scenario(tmp_path):
 
     assert setup.labels == {"blocked"}
     assert "What latency, at which percentile?" in setup.card.desc
-    assert "Test_Cases_Generated" not in setup.labels
+    assert "TC_Gen_Completed" not in setup.labels
 
 
 def test_scenarios_for_criteria_the_card_does_not_have_are_dropped(tmp_path):
@@ -206,7 +231,7 @@ def test_human_approval_writes_tests_and_opens_a_pull_request(setup):
     assert "import pytest" in content and "def test_month_13_is_refused" in content
     assert "serhat" in published["body"] and "did not run" in published["body"]
     assert published["url"] in setup.board.comments[-1][1]
-    assert setup.labels == {"Test_Generated"}
+    assert setup.labels == {"Test_Gen_Completed"}
 
 
 def test_the_test_step_shows_its_own_label_while_it_runs(setup):
@@ -214,7 +239,7 @@ def test_the_test_step_shows_its_own_label_while_it_runs(setup):
     setup.approve()
 
     added = [add for _, add, _ in setup.board.label_history]
-    assert ("Test_Generating",) in added and added[-1] == ("Test_Generated",)
+    assert ("Test_Gen_In_Progress",) in added and added[-1] == ("Test_Gen_Completed",)
 
 
 def test_edits_a_person_made_to_the_scenarios_are_what_the_tests_come_from(setup):
@@ -231,7 +256,7 @@ def test_approval_before_the_scenarios_are_ready_starts_nothing(setup):
     assert setup.approve() == "not_ready"
 
     assert setup.pulls.published == [] and setup.tests.calls == []
-    assert "Test_Cases_Generated" in setup.board.comments[-1][1]
+    assert "TC_Gen_Completed" in setup.board.comments[-1][1]
 
 
 def test_a_second_approval_does_not_open_a_second_pull_request(setup):
@@ -258,7 +283,7 @@ def test_unsafe_or_broken_generated_code_is_never_published(tmp_path, code, impo
     assert setup.approve() == "failed"
 
     assert setup.pulls.published == []
-    assert setup.labels == {"Review_Error", "Test_Cases_Generated"}
+    assert setup.labels == {"Review_Error", "TC_Gen_Completed"}
 
 
 @pytest.mark.parametrize("scenario_id,criterion", [("S9", "AC-107-1"), ("S1", "AC-999-9")])
@@ -332,12 +357,12 @@ def test_a_failed_test_step_can_be_retried_by_adding_the_label_again(tmp_path):
     setup.move()
     assert setup.approve() == "failed"
 
-    assert setup.labels == {"Test_Cases_Generated", "Review_Error"}
-    assert "add Human_Approved again" in setup.board.comments[-1][1]
+    assert setup.labels == {"TC_Gen_Completed", "Review_Error"}
+    assert "add Refinement_Completed again" in setup.board.comments[-1][1]
     setup.automation._tests = FakeTests()
 
     assert setup.approve() == "tests_ready"
-    assert setup.labels == {"Test_Generated"}
+    assert setup.labels == {"Test_Gen_Completed"}
 
 
 def test_scenarios_without_a_test_are_listed_on_the_card_and_in_the_pull_request(tmp_path):
@@ -361,7 +386,7 @@ def test_without_a_github_token_the_tests_are_posted_on_the_card(tmp_path):
     comment = setup.board.comments[-1][1]
     assert "no pull request was opened" in comment and "def test_month_13_is_refused" in comment
     assert "# aigen" in comment and setup.pulls.published == []
-    assert setup.labels == {"Test_Generated"}
+    assert setup.labels == {"Test_Gen_Completed"}
 
 
 def test_a_long_source_file_is_cut_to_signatures_and_the_named_function():
@@ -397,7 +422,7 @@ def test_a_pull_request_without_python_source_fails_fast_before_any_model_call(t
     assert setup.tests.calls == []
     comment = setup.board.comments[-1][1]
     assert ".github/workflows/x.yml" in comment and "Attach the pull request that implements" in comment
-    assert setup.labels == {"Test_Cases_Generated", "Review_Error"}
+    assert setup.labels == {"TC_Gen_Completed", "Review_Error"}
 
 
 def test_when_the_push_is_refused_the_written_tests_are_kept_on_the_card_and_the_step_can_be_retried(tmp_path):
@@ -414,7 +439,7 @@ def test_when_the_push_is_refused_the_written_tests_are_kept_on_the_card_and_the
     comments = [text for _, text in setup.board.comments]
     assert any("could not be pushed" in text and "def test_month_13_is_refused" in text for text in comments)
     assert "403" in comments[-1] and "no pull request could be opened" in comments[-1]
-    assert setup.labels == {"Test_Cases_Generated", "Review_Error"}
+    assert setup.labels == {"TC_Gen_Completed", "Review_Error"}
 
 
 class SequenceTests:

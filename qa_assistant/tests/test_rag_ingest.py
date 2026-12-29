@@ -46,6 +46,7 @@ def test_all_sources_are_indexed(setup):
     assert report.indexed["spec"] == 2  # sections 1.1 and 2
     assert report.indexed["story"] == 0 and report.indexed["criterion"] == 0
     assert report.indexed["test"] == 1
+    assert report.indexed["source"] == 1
 
 
 def test_running_twice_changes_nothing(setup):
@@ -109,6 +110,43 @@ def test_a_changed_test_file_is_reindexed_under_its_new_hash(setup):
     found = setup.retriever.search("items", k=5, kind=ChunkKind.TEST)
     assert [p.chunk.symbol for p in found] == ["test_six_items"]
     assert found[0].chunk.sha == "abc123"
+
+
+def test_changed_application_source_is_reindexed_and_searchable(setup):
+    setup.ingestor.run()
+    setup.write(
+        "services/shop.py",
+        "def calculate_taxi_fare(distance):\n    return distance * 3\n",
+    )
+    report = setup.ingestor.run()
+
+    found = setup.retriever.search("calculate taxi fare distance", k=5, kind=ChunkKind.SOURCE)
+
+    assert report.retired == 1
+    assert [passage.chunk.symbol for passage in found] == ["calculate_taxi_fare"]
+    assert found[0].chunk.sha == "abc123"
+
+
+def test_a_removed_source_file_leaves_no_current_source_results(setup):
+    setup.ingestor.run()
+    (setup.settings.sut_path / "services" / "shop.py").unlink()
+
+    report = setup.ingestor.run()
+
+    assert report.deleted == 1
+    assert setup.retriever.search("price items", k=5, kind=ChunkKind.SOURCE) == []
+
+
+def test_source_ingestion_still_refuses_held_out_folders(setup):
+    setup.write(
+        "services/evaluation/hidden.py",
+        "def test_hidden_ref():\n    # REF-007 expected value\n    return True\n",
+    )
+
+    report = setup.ingestor.run()
+
+    assert any("hidden.py" in message for message in report.errors)
+    assert setup.retriever.search("REF-007 expected", k=5, kind=ChunkKind.SOURCE) == []
 
 
 def test_a_file_that_cannot_be_parsed_is_reported_and_skipped(setup):
