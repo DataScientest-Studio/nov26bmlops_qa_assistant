@@ -1,0 +1,46 @@
+# Runs the TaxiFare unit tests for the commit of a ticket's pull request.
+# The assistant dispatches it on main when a card moves to "Ready for test", so the
+# branch under test cannot change what runs. The job has no secrets and a read-only
+# token, because the tested commit may contain generated code.
+name: Ticket tests
+run-name: "Ticket tests ${{ inputs.request_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit to test
+        required: true
+        type: string
+      request_id:
+        description: Identifier used by the caller to find this run
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.5"
+      - name: Install TaxiFare dependencies
+        run: uv sync --frozen --all-groups
+      - name: Run unit tests
+        run: uv run --no-sync pytest -q tests --junitxml=test-results.xml
+      - name: Save test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ticket-test-results
+          path: test-results.xml
+          if-no-files-found: ignore
+          retention-days: 14
