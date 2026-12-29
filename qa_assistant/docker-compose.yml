@@ -135,6 +135,7 @@ services:
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
       - ./scripts/litellm_entrypoint.py:/app/litellm_entrypoint.py:ro
+      - ./scripts/litellm_cache_log.py:/tmp/litellm_cache_log.py:ro
     entrypoint: ["python", "/app/litellm_entrypoint.py"]
     command: ["--port", "4000"]
     depends_on:
@@ -277,6 +278,8 @@ services:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
       - meili_metrics_key:/meili-metrics:ro
+    secrets:
+      - litellm_prometheus_key
     ports:
       - "127.0.0.1:9090:9090"
     networks:
@@ -405,6 +408,10 @@ services:
 networks:
   app_network:
     driver: bridge
+
+secrets:
+  litellm_prometheus_key:
+    environment: PROXY_KEY
 
 volumes:
   auth_data:

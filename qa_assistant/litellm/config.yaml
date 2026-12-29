@@ -42,7 +42,7 @@ litellm_settings:
       - embedding
       - acompletion
       - aembedding
-  success_callback: ["langsmith"]
+  success_callback: ["langsmith", "prometheus", "litellm_cache_log.cache_logger"]
   failure_callback: ["langsmith"]
   callbacks: ["detect_prompt_injection"]
   prompt_injection_params:

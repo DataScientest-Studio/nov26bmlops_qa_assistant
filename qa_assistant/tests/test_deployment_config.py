@@ -1,5 +1,7 @@
 """Guard the deployment files against regressions found in review."""
 
+import asyncio
+import logging
 import re
 from pathlib import Path
 
@@ -7,6 +9,7 @@ import pytest
 import yaml
 
 from scripts import litellm_entrypoint
+from scripts.litellm_cache_log import cache_logger
 from scripts.litellm_entrypoint import configure_callbacks
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,6 +60,32 @@ def test_litellm_langsmith_callbacks_are_configured():
     assert "langsmith" in settings["failure_callback"]
 
 
+def test_prometheus_scrapes_authenticated_litellm_metrics():
+    settings = litellm["litellm_settings"]
+    assert "prometheus" in settings["success_callback"]
+    assert "litellm_cache_log.cache_logger" in settings["success_callback"]
+    monitoring = yaml.safe_load((ROOT / "monitoring" / "prometheus.yml").read_text())
+    target = next(job for job in monitoring["scrape_configs"] if job["job_name"] == "litellm")
+    assert target["static_configs"] == [{"targets": ["litellm:4000"]}]
+    assert target["authorization"]["credentials_file"] == "/run/secrets/litellm_prometheus_key"
+    assert "litellm_prometheus_key" in compose["prometheus"]["secrets"]
+    assert yaml.safe_load((ROOT / "docker-compose.yml").read_text())["secrets"] == {
+        "litellm_prometheus_key": {"environment": "PROXY_KEY"}
+    }
+
+
+@pytest.mark.parametrize(
+    ("payload", "status"),
+    [({"cache_hit": True}, "true"), ({"cache_hit": False}, "false"), ({}, "unknown"),
+     ({"cache_hit": "true"}, "unknown")],
+)
+def test_litellm_cache_log_contains_only_reported_status(caplog, payload, status):
+    kwargs = {"standard_logging_object": payload, "messages": ["private prompt"]}
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        asyncio.run(cache_logger(kwargs, "private response", None, None))
+    assert caplog.messages == [f"litellm_cache cache_hit={status}"]
+
+
 def test_tracing_flag_disables_only_langsmith_callbacks():
     settings = {
         "success_callback": ["langsmith", "other"],
@@ -105,6 +134,8 @@ def test_proxy_entrypoint_applies_environment_flag(tmp_path, monkeypatch, flag, 
     settings = yaml.safe_load(destination.read_text())["litellm_settings"]
     assert ("langsmith" in settings["success_callback"]) is enabled
     assert ("langsmith" in settings["failure_callback"]) is enabled
+    assert "prometheus" in settings["success_callback"]
+    assert "litellm_cache_log.cache_logger" in settings["success_callback"]
     assert "detect_prompt_injection" in settings["callbacks"]
     assert calls == [(
         "/app/docker/prod_entrypoint.sh",

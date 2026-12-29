@@ -1098,6 +1098,18 @@ then run `make monitoring`. It starts Grafana, Prometheus and cAdvisor:
 Both are bound only to localhost. The password is applied when the
 `grafana_data` volume is first created; change it later in Grafana.
 
+Prometheus also scrapes LiteLLM's authenticated `/metrics` using `PROXY_KEY`
+via a Compose secret. This gives the Prometheus container the proxy master key,
+so access to that container must be restricted. LiteLLM's
+`litellm_cache_hits_metric_total` and `litellm_cache_misses_metric_total` expose
+the cache status reported by LiteLLM. Its `litellm_cache cache_hit=...` log
+records `true`, `false`, or `unknown` without logging requests or responses;
+`false` only means LiteLLM did not report a hit, not necessarily that a cache
+lookup was attempted. With LiteLLM v1.104.0, a tested Redis miss and a
+cache-bypassed request both reported `unknown` rather than `false`, so the
+built-in miss counter cannot be relied on as a complete miss count. Failed
+requests do not produce this success log.
+
 Grafana loads its data source, dashboards and alert rules from
 [`monitoring/grafana/`](monitoring/grafana/):
 
