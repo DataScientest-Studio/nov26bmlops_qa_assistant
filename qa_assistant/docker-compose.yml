@@ -283,6 +283,49 @@ services:
       - app_network
     restart: unless-stopped
 
+  # A second Prometheus and Grafana holding only invented data, for presentations.
+  demo-prometheus:
+    profiles:
+      - demo-dashboards
+    image: prom/prometheus:v3.16.0
+    # Loads the generated file and scrapes nothing.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        promtool tsdb create-blocks-from openmetrics /demo/metrics.om /prometheus &&
+        exec prometheus --config.file=/dev/null --storage.tsdb.path=/prometheus
+    volumes:
+      - ./.data/demo-dashboards/metrics.om:/demo/metrics.om:ro
+    networks:
+      - app_network
+
+  demo-grafana:
+    profiles:
+      - demo-dashboards
+    image: grafana/grafana:13.4.1
+    environment:
+      # Read-only access without a login; there is no admin account.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/etc/grafana/dashboards/qa-assistant.json"
+    volumes:
+      - ./scripts/demo-datasource.yml:/etc/grafana/provisioning/datasources/demo.yml:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./.data/demo-dashboards/alerting:/etc/grafana/provisioning/alerting:ro
+      - ./.data/demo-dashboards/dashboards:/etc/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3001:3000"
+    networks:
+      - app_network
+
   grafana:
     profiles:
       - monitoring

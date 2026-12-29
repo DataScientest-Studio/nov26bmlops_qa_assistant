@@ -15,7 +15,7 @@ litellm = yaml.safe_load((ROOT / "litellm" / "config.yaml").read_text())
 
 
 def test_infrastructure_ports_are_bound_to_loopback():
-    for name in ("meilisearch", "litellm", "prometheus", "grafana"):
+    for name in ("meilisearch", "litellm", "prometheus",     "grafana", "demo-grafana"):
         for port in compose[name]["ports"]:
             assert str(port).startswith("127.0.0.1:"), f"{name} publishes {port}"
 

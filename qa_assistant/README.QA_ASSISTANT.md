@@ -932,6 +932,7 @@ reviews rather than automatically restoring it.
 | `make requirements` | Resolve dependencies and regenerate service requirements files.                     |
 | `make demo`         | Run the simulated ticket review demo locally.                                       |
 | `make monitoring`   | Start Grafana, Prometheus and cAdvisor.                                             |
+| `make demo-dashboards` | Show the dashboards with synthetic data on port 3001.                            |
 
 `make tests` starts the auth and assistant services and stops them after a
 successful run, including if they were already running. A failing run may leave
@@ -1110,6 +1111,22 @@ Grafana loads its data source, dashboards and alert rules from
 
 To edit a dashboard or rule, change its file and restart Grafana
 (`docker compose --profile monitoring restart grafana`).
+
+For presentations, `make demo-dashboards` opens the same dashboards with
+**synthetic data** on [http://localhost:3001](http://localhost:3001), without a
+login and without the application running. A separate Prometheus and Grafana
+hold the invented data, so the real monitoring on port 3000 is untouched. None
+of the numbers are measurements; the dashboard titles say so. The data covers
+the past 7 and next 5 hours; run the command again to regenerate it.
+
+`make demo-dashboards INCIDENT=1` adds an invented outage in the last 45 minutes
+so that all six alerts fire, within about a minute. The demo copy of the rules
+drops their waiting periods; the real rules are unchanged. Run the command
+without `INCIDENT=1` to return to the healthy state. The alerts are listed at
+the top of the demo dashboard and under **Alerting → Alert rules**.
+
+Stop both services with
+`docker compose --profile demo-dashboards rm -sfv demo-grafana demo-prometheus`.
 
 Prometheus scrapes the assistant, Meilisearch, TEI and cAdvisor. The Meilisearch
 and TEI targets are down until `make rag-up` has run, and run it again after

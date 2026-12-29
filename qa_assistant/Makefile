@@ -1,6 +1,6 @@
 # Makefile
 
-.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up local-llm-up ingest eval eval-live eval-hybrid eval-review eval-local-llm flush-test-cases
+.PHONY: up down build rebuild logs test tests requirements demo demo-dashboards monitoring rag-up local-llm-up ingest eval eval-live eval-hybrid eval-review eval-local-llm flush-test-cases
 
 # Commit of the inspected checkout, recorded in review reports.
 export SUT_REVISION ?= $(shell git rev-parse HEAD 2>/dev/null)
@@ -31,6 +31,7 @@ help:
 		'   make eval-local-llm  Evaluate the local Qwen model on a dev ticket' \
 		'   make flush-test-cases  Clear manual test cases from SQLite and Meilisearch' \
 		'   make monitoring    Start Grafana, Prometheus and cAdvisor' \
+		'   make demo-dashboards  Grafana with synthetic data on port 3001' \
 		'   make down          Stop services (keep volumes)' \
 		'   make build         Build service images' \
 		'   make rebuild       Stop, build, and start services' \
@@ -96,7 +97,7 @@ eval-local-llm:
 
 down:
 	@echo "⏹️  Stopping QA Assistant services..."
-	docker compose --profile monitoring --profile rag --profile local-llm down
+	docker compose --profile monitoring --profile demo-dashboards --profile rag --profile local-llm down
 
 build:
 	@echo "🏗️  Building service images..."
@@ -118,6 +119,14 @@ monitoring:
 	docker compose --profile monitoring up -d prometheus grafana cadvisor
 	@echo "Grafana:    http://localhost:3000 (user admin, GRAFANA_ADMIN_PASSWORD)"
 	@echo "Prometheus: http://localhost:9090"
+
+# Grafana on http://localhost:3001 filled with invented data, separate from the real one.
+# Each run regenerates the data around the current time.
+# INCIDENT=1 adds an invented outage that makes every alert fire.
+demo-dashboards:
+	uv run python scripts/demo_dashboard_data.py $(if $(filter 1,$(INCIDENT)),--incident)
+	docker compose --profile demo-dashboards up -d --force-recreate -V demo-prometheus demo-grafana
+	@echo "Synthetic dashboards: http://localhost:3001 (no login; ready in a few seconds)"
 
 # Simulated review of TX-101, TX-109 and TX-999; no service or model needed.
 demo:

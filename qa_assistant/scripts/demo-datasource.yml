@@ -1,0 +1,13 @@
+apiVersion: 1
+
+datasources:
+  # Same uid as the real data source, so the dashboards work unchanged.
+  - name: Synthetic demo data
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://demo-prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 30s

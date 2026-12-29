@@ -1,5 +1,6 @@
 import json
 import re
+import runpy
 from pathlib import Path
 
 import pytest
@@ -249,7 +250,7 @@ def test_existing_assistant_endpoints_report_model_usage(monkeypatch):
     assert after["input_tokens"] == before["input_tokens"] + 1000
 
 
-def test_grafana_queries_only_use_exported_metrics():
+def grafana_expressions() -> list[str]:
     grafana = Path(__file__).resolve().parents[1] / "monitoring" / "grafana"
     expressions = [
         target["expr"]
@@ -258,20 +259,48 @@ def test_grafana_queries_only_use_exported_metrics():
         for target in panel["targets"]
     ]
     rules = yaml.safe_load((grafana / "provisioning/alerting/rules.yml").read_text())
-    expressions += [
+    return expressions + [
         query["model"]["expr"]
         for group in rules["groups"]
         for rule in group["rules"]
         for query in rule["data"]
         if "expr" in query["model"]
     ]
+
+
+def test_demo_data_covers_every_dashboard_query():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "demo_dashboard_data.py"
+    text = runpy.run_path(str(script))["generate"](1_800_000_000)
+    generated = set(re.findall(r"^(\w+)\{", text, re.MULTILINE))
+    pattern = r"\b(?:qa|te|meilisearch|container_(?:cpu|memory))_\w+|\bup\b"
+    used = {name for expr in grafana_expressions() for name in re.findall(pattern, expr)}
+
+    assert used <= generated
+
+
+def test_demo_incident_takes_services_down_and_raises_cost():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "demo_dashboard_data.py"
+    now = 1_800_000_000
+    text = runpy.run_path(str(script))["generate"](now, incident=True)
+    latest = {}
+    for line in text.splitlines()[:-1]:
+        series, value, at = line.rsplit(" ", 2)
+        if int(at) <= now:
+            latest[series] = float(value)
+
+    assert latest['up{job="qa-assistant-api"}'] == 0
+    assert latest['up{job="tei"}'] == 0
+    assert sum(v for k, v in latest.items() if k.startswith("qa_llm_cost_usd_total")) > 1
+
+
+def test_grafana_queries_only_use_exported_metrics():
     suffixes = {"counter": ("_total",), "histogram": ("_bucket", "_sum", "_count")}
     exported = {
         family.name + suffix
         for family in Metrics().registry.collect()
         for suffix in suffixes[family.type]
     }
-    used = {name for expr in expressions for name in re.findall(r"\bqa_\w+", expr)}
+    used = {name for expr in grafana_expressions() for name in re.findall(r"\bqa_\w+", expr)}
 
     assert used
     assert used <= exported
