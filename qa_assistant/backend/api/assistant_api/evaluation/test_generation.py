@@ -97,6 +97,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         started = time.monotonic()
         board = MemoryBoard(labels=(
             "Refinement_Completed", "TC_Gen_In_Progress", "TC_Gen_Completed", "Review_Error",
+            "TC_Review_Completed",
             "blocked", "Test_Gen_In_Progress", "Test_Gen_Completed", "Test_Gen_Error",
         ))
         card = card_for(ticket, args.pull_url)

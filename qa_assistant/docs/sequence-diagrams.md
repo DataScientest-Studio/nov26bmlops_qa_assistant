@@ -111,12 +111,13 @@ sequenceDiagram
                 Worker->>DB: Save valid drafts, questions and outcome
                 Worker->>Trello: Post generation result
                 alt Valid drafts exist
+                    Worker->>Trello: Apply TC_Gen_Completed
                     QA->>UI: Review and optionally edit drafts
                     QA->>UI: Approve a case
                     UI->>API: Submit approval
                     API->>API: Check the user is an approver
                     API->>DB: Save approval, queue indexing and label check
-                    Worker->>Trello: Apply TC_Gen_Completed when all criteria are approved
+                    Worker->>Trello: Apply TC_Review_Completed and list criteria without a case
                     Worker->>DB: Claim index job
                     Worker->>Index: Index approved case
                     Worker->>DB: Record indexing result
@@ -131,7 +132,8 @@ sequenceDiagram
 ```
 
 Generation errors can also result in `Review_Error`. `TC_Gen_Completed`
-means every acceptance criterion has an approved case. Index failures are visible in Streamlit and can be retried there.
+means the drafts are ready for review; `TC_Review_Completed` means at least one
+criterion has an approved case. Index failures are visible in Streamlit and can be retried there.
 
 ## UC-22: Generate pytest tests from approved cases
 

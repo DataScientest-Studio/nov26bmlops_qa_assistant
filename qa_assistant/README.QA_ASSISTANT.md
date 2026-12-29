@@ -859,7 +859,7 @@ Generated code is checked for criterion and case ids, syntax, missing names, imp
 an allowed list and calls that reach the environment, files, processes or the network.
 `requests` and `httpx` may be named only to replace them with `monkeypatch.setattr` or to
 raise their exceptions. A bare module name in the import list is read as an import. An
-unresolved name, a refused import or stray top-level code gets one correction attempt. A
+refused answer gets one correction attempt and passes the same checks again. A
 criterion whose answer is still refused is left out with the reason; the others are kept. **This check is not a
 sandbox**: review the test pull request before merging it.
 
@@ -879,15 +879,19 @@ access. Hybrid retrieval is not required.
 ### Manual test cases
 
 The board needs the `Refinement_Completed`, `TC_Gen_In_Progress`, `TC_Gen_Completed`,
-`Review_Error`, and `blocked` labels. When a card with
+`TC_Review_Completed`, `Review_Error`, and `blocked` labels. When a card with
 the `Refinement_Completed` label moves from `To Do` to `In Progress`, the
 assistant parses the card's explicit acceptance criteria and uses only specification
 sections referenced by that card to clarify them; specification-only requirements do not
 create standalone cases. Approved cases already associated with that ticket (including
 explicit ticket links) are used to identify covered criteria. Only uncovered criteria are
 sent for generation. If all criteria are covered, no draft is created, the card receives an
-explanatory comment. `TC_Gen_Completed` is added only when every criterion has an approved
-case; drafts alone do not set it.
+explanatory comment.
+
+`TC_Gen_Completed` means generation succeeded and its comment is on the card: the drafts
+are ready for review. `TC_Review_Completed` means at least one current criterion has an
+approved case, which is also what the test step requires. The card comment then lists the
+criteria that still have none. Both labels are removed when generation starts again.
 
 Generated cases must use an exact ticket criterion ID and text and cite the criterion in
 their basis. Invalid cases are excluded; valid cases are retained and Trello receives a
@@ -1409,7 +1413,9 @@ Setup:
 3. `GITHUB_TOKEN` needs Actions read and write and Pull requests read on that repository.
 
 Only pull requests of that repository are run; pull requests from forks are refused. The
-workflow is always dispatched on `main`, has a read-only token and receives no secrets. The
+workflow is always dispatched on `main`, has a read-only token and receives no secrets. pytest
+runs without network access; the dependencies are installed before that, with access, and the
+tests can still use the workspace, so the job is not a sandbox. The
 counts and test names come from a report written by the tested code, so the run conclusion
 shown by GitHub is the authoritative result. A run that has not finished after 60 minutes is
 reported as such.

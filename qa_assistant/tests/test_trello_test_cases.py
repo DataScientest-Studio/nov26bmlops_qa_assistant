@@ -13,12 +13,14 @@ from backend.api.assistant_api.rag.models import Chunk, ChunkKind, Passage
 from backend.api.assistant_api.store.database import Database
 from backend.api.assistant_api.store.manual_test_cases import ManualTestCaseStore
 from backend.api.assistant_api.workflow.trello_test_cases import (
+    parse_criteria,
     BLOCKED_LABEL,
     ManualTestCasePipeline,
     _validate_generated_cases,
     REVIEW_ERROR_LABEL,
     TEST_CASES_GENERATING_LABEL,
     TEST_CASES_GENERATED_LABEL,
+    TEST_CASES_REVIEWED_LABEL,
 )
 
 
@@ -152,7 +154,7 @@ FULL_TX107_DESCRIPTION = (
 
 def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp_path):
     board = MemoryBoard(labels=(
-        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL, TEST_CASES_REVIEWED_LABEL,
         REVIEW_ERROR_LABEL, BLOCKED_LABEL,
     ))
     card = Card(
@@ -187,8 +189,9 @@ def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp
     assert len(board.comments) == 1
     assert "1 manual test case" in board.comments[0][1]
     assert board.card(card.id).desc == card.desc
-    # Drafts are not approval.
-    assert TEST_CASES_GENERATED_LABEL not in board.card(card.id).labels
+    # Generated is not reviewed.
+    assert TEST_CASES_GENERATED_LABEL in board.card(card.id).labels
+    assert TEST_CASES_REVIEWED_LABEL not in board.card(card.id).labels
 
     pool_version, _ = store.approved_snapshot()
     store.record_duplicate_review(
@@ -198,12 +201,37 @@ def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp
     while pipeline.run_once():
         pass
 
-    assert TEST_CASES_GENERATED_LABEL in board.card(card.id).labels
+    assert TEST_CASES_REVIEWED_LABEL in board.card(card.id).labels
+    assert len(board.comments) == 1  # nothing is missing, so there is nothing to add
+
+
+def test_one_approved_case_completes_the_review_and_names_the_rest_once(tmp_path):
+    board = MemoryBoard(labels=(TEST_CASES_GENERATED_LABEL, TEST_CASES_REVIEWED_LABEL))
+    card = Card(
+        id="card-107", name="TX-107: Ingestion", desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress", labels=("Refinement_Completed",), attachments=(),
+    )
+    board.add_card(card)
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, FakeWriter())
+    approve_case(
+        store, case_for("AC-107-1", AC107_1),
+        action_id="approved-1", card_id=card.id, ticket_id="TX-107",
+    )
+
+    while pipeline.run_once():
+        pass
+    pipeline._mark_reviewed(card.id, "TX-107")
+
+    assert TEST_CASES_REVIEWED_LABEL in board.card(card.id).labels
+    assert [text for _, text in board.comments] == [
+        "QA Assistant: test case review completed. No approved case yet for "
+        "AC-107-2, AC-107-3; no tests will be written for them."
+    ]
 
 
 def test_rerun_with_every_criterion_approved_creates_no_new_drafts(tmp_path):
     board = MemoryBoard(labels=(
-        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL, TEST_CASES_REVIEWED_LABEL,
         REVIEW_ERROR_LABEL, BLOCKED_LABEL,
     ))
     card = Card(
@@ -238,6 +266,7 @@ def test_rerun_with_every_criterion_approved_creates_no_new_drafts(tmp_path):
     assert generation["case_count"] == 0
     assert "already cover all acceptance criteria" in board.comments[-1][1]
     assert TEST_CASES_GENERATED_LABEL in board.card(card.id).labels
+    assert TEST_CASES_REVIEWED_LABEL in board.card(card.id).labels
     assert BLOCKED_LABEL not in board.card(card.id).labels
 
 
@@ -383,7 +412,7 @@ def test_no_valid_generated_cases_are_reported_as_validation_failure(tmp_path):
 
 def test_validation_failure_is_commented_and_sets_review_error(tmp_path):
     board = MemoryBoard(labels=(
-        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL, TEST_CASES_REVIEWED_LABEL,
         REVIEW_ERROR_LABEL, BLOCKED_LABEL,
     ))
     card = Card(
@@ -416,7 +445,7 @@ def test_validation_failure_is_commented_and_sets_review_error(tmp_path):
 
 def test_missing_human_approved_label_skips_generation(tmp_path):
     board = MemoryBoard(labels=(
-        TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL, TEST_CASES_REVIEWED_LABEL,
         REVIEW_ERROR_LABEL, BLOCKED_LABEL,
     ))
     board.add_card(Card(
@@ -442,7 +471,7 @@ def test_missing_human_approved_label_skips_generation(tmp_path):
 
 def test_questions_without_cases_are_available_in_generation_history(tmp_path):
     board = MemoryBoard(labels=(
-        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL, TEST_CASES_REVIEWED_LABEL,
         REVIEW_ERROR_LABEL, BLOCKED_LABEL,
     ))
     board.add_card(Card(

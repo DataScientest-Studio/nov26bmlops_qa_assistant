@@ -40,6 +40,7 @@ logger = logging.getLogger("qa_assistant.trello_test_cases")
 REFINEMENT_COMPLETED_LABEL = "Refinement_Completed"
 TEST_CASES_GENERATING_LABEL = "TC_Gen_In_Progress"
 TEST_CASES_GENERATED_LABEL = "TC_Gen_Completed"
+TEST_CASES_REVIEWED_LABEL = "TC_Review_Completed"
 REVIEW_ERROR_LABEL = "Review_Error"
 BLOCKED_LABEL = "blocked"
 DUPLICATE_BATCH_SIZE = 20
@@ -127,13 +128,11 @@ class ManualTestCasePipeline:
             return self._apply_label_requests()
 
     def _apply_label_requests(self) -> bool:
-        """Mark cards whose criteria all have an approved case."""
+        """Mark cards whose review produced an approved case the test step can use."""
         changed = False
         for request in self.store.label_requests():
             try:
-                card = self.board.card(request["card_id"])
-                if self._all_approved(card, request["ticket_id"]):
-                    self.board.update_labels(card.id, add=(TEST_CASES_GENERATED_LABEL,))
+                self._mark_reviewed(request["card_id"], request["ticket_id"])
             except (OSError, requests.RequestException, TrelloError) as exc:
                 logger.error(
                     "Test case label check failed card_id=%s error_type=%s",
@@ -149,10 +148,23 @@ class ManualTestCasePipeline:
             changed = True
         return changed
 
-    def _all_approved(self, card: Card, ticket_id: str) -> bool:
+    def _mark_reviewed(self, card_id: str, ticket_id: str) -> None:
+        card = self.board.card(card_id)
         criteria = parse_criteria(card.desc)
-        approved = self.store.approved_cases_for_ticket(ticket_id)
-        return bool(criteria) and len(cases_by_criterion(criteria, approved)) == len(criteria)
+        covered = self._approved_criteria(criteria, ticket_id)
+        if not covered or TEST_CASES_REVIEWED_LABEL in card.labels:
+            return
+        self.board.update_labels(card.id, add=(TEST_CASES_REVIEWED_LABEL,))
+        if missing := [key for key in criteria if key not in covered]:
+            self.board.add_comment(
+                card.id,
+                "QA Assistant: test case review completed. No approved case yet for "
+                f"{', '.join(missing)}; no tests will be written for them.",
+            )
+
+    def _approved_criteria(self, criteria: dict[str, str], ticket_id: str) -> dict:
+        """The same rule the test step uses: criteria with an approved, current case."""
+        return cases_by_criterion(criteria, self.store.approved_cases_for_ticket(ticket_id))
 
     def _process_job(self, job: dict[str, Any], state: str) -> None:
         action_id, card_id = job["action_id"], job["card_id"]
@@ -180,7 +192,12 @@ class ManualTestCasePipeline:
                 self.board.update_labels(
                     card_id,
                     add=(TEST_CASES_GENERATING_LABEL,),
-                    remove=(TEST_CASES_GENERATED_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL),
+                    remove=(
+                        TEST_CASES_GENERATED_LABEL,
+                        TEST_CASES_REVIEWED_LABEL,
+                        REVIEW_ERROR_LABEL,
+                        BLOCKED_LABEL,
+                    ),
                 )
                 generation = self._generate(card, ticket_id)
                 self.store.save_generation(
@@ -267,6 +284,7 @@ class ManualTestCasePipeline:
                                 remove=(
                                     TEST_CASES_GENERATING_LABEL,
                                     TEST_CASES_GENERATED_LABEL,
+                                    TEST_CASES_REVIEWED_LABEL,
                                     BLOCKED_LABEL,
                                 ),
                             )
@@ -274,15 +292,24 @@ class ManualTestCasePipeline:
                             self.board.update_labels(
                                 card_id,
                                 add=(BLOCKED_LABEL,),
-                                remove=(TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL),
+                                remove=(
+                                    TEST_CASES_GENERATING_LABEL,
+                                    TEST_CASES_GENERATED_LABEL,
+                                    TEST_CASES_REVIEWED_LABEL,
+                                ),
                             )
                         else:
-                            # Drafts are not approval: the label waits until every
-                            # criterion has an approved case.
-                            done = self._all_approved(card, job["ticket_id"])
+                            # Generated is not reviewed: that label follows an approval.
+                            # Earlier approvals may already satisfy it.
+                            reviewed = self._approved_criteria(
+                                parse_criteria(card.desc), job["ticket_id"]
+                            )
                             self.board.update_labels(
                                 card_id,
-                                add=(TEST_CASES_GENERATED_LABEL,) if done else (),
+                                add=(
+                                    TEST_CASES_GENERATED_LABEL,
+                                    *((TEST_CASES_REVIEWED_LABEL,) if reviewed else ()),
+                                ),
                                 remove=(TEST_CASES_GENERATING_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL),
                             )
                     else:
