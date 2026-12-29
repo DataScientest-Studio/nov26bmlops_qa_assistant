@@ -856,8 +856,11 @@ Each criterion is a separate model request, limited to `TEST_REQUEST_BYTES` byte
 and its cases are never cut. A provider JSON error or rate limit is retried once.
 
 Generated code is checked for criterion and case ids, syntax, missing names, imports from
-an allowed list and calls that reach the environment, files, processes or the network. An
-unresolved name or stray top-level code gets one correction attempt. **This check is not a
+an allowed list and calls that reach the environment, files, processes or the network.
+`requests` and `httpx` may be named only to replace them with `monkeypatch.setattr` or to
+raise their exceptions. A bare module name in the import list is read as an import. An
+unresolved name, a refused import or stray top-level code gets one correction attempt. A
+criterion whose answer is still refused is left out with the reason; the others are kept. **This check is not a
 sandbox**: review the test pull request before merging it.
 
 The tests go to a `qa-assistant/<ticket>-tests-<commit>` branch and a separate pull request
@@ -1411,3 +1414,21 @@ counts and test names come from a report written by the tested code, so the run 
 shown by GitHub is the authoritative result. A run that has not finished after 60 minutes is
 reported as such.
 
+
+## Evaluating retrieval over code and test generation
+
+`make eval-code` and `make eval-code-live` score the retrieval of application source and
+existing tests against `docs/data/retrieval_dev_set/code_labels.csv`.
+
+To try steps 2 and 3 for a ticket with the real model without publishing anything, run from
+`qa_assistant/` with the `rag` profile and LiteLLM up:
+
+```bash
+PROXY_URL=http://localhost:4000 MEILI_URL=http://localhost:7700 SUT_CHECKOUT_PATH=.. \
+LITELLM_MODEL=groq-gpt-oss TRELLO_ENABLED= GITHUB_ENABLED= \
+uv run python -m backend.api.assistant_api.evaluation.test_generation \
+  --ticket TX-107 --pull-url <pull request URL> --out /tmp/tx-107
+```
+
+It approves every drafted case by itself, so it does not judge case quality. Read the written
+file and run it on the pull request's branch.

@@ -15,7 +15,7 @@ A finding on a `clear` criterion is not automatically wrong. It is a finding tha
 reviewer has to read, so it is counted as a "flag on a clear criterion" and listed
 with its question for manual classification.
 
-    python -m backend.api.assistant_api.evaluation.review_quality [--runs 2] [--out FILE]
+    python -m backend.api.assistant_api.evaluation.review_quality [--runs 2] [--prompt-version v3] [--out FILE]
 """
 
 import argparse
@@ -322,7 +322,7 @@ def build_assessor(args: argparse.Namespace) -> Assessor:
         max_retries=4,
         **options,
     )
-    return LLMAssessor(model)
+    return LLMAssessor(model, prompt_version=args.prompt_version)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -331,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-url", default="https://api.groq.com/openai/v1")
     parser.add_argument("--api-key-env", default="GROQ_API_KEY")
     parser.add_argument("--reasoning-effort", default="low")
+    parser.add_argument("--prompt-version", choices=("v1", "v2", "v3"), default="v3")
     parser.add_argument("--runs", type=int, default=2)
     parser.add_argument("--conditions", nargs="+", choices=CONDITIONS, default=list(CONDITIONS))
     parser.add_argument("--tickets", nargs="+", help="default: every labelled ticket")
@@ -357,12 +358,13 @@ def main(argv: list[str] | None = None) -> int:
         assessor, contexts, runs=args.runs, conditions=args.conditions, on_outcome=progress
     )
     scores = score(outcomes, labels, ticket_sections)
-    print(render(scores, args.runs, args.model))
+    print(render(scores, args.runs, f"{args.model}, prompt {args.prompt_version}"))
     if args.out:
         args.out.write_text(
             json.dumps(
                 {
                     "model": args.model,
+                    "prompt_version": args.prompt_version,
                     "runs": args.runs,
                     "scores": scores,
                     "outcomes": [asdict(item) for item in outcomes],

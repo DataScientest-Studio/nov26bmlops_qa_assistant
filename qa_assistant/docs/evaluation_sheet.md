@@ -226,6 +226,92 @@ when neither the criterion nor the supplied passages answer the question, as a n
 version, and rerun this command to compare the flag rate on clear criteria and the useful
 share on the same labels.
 
+## Code retrieval for test generation (lexical)
+
+Measured on 2026-12-29 with `make eval-code` (simulated) and `make eval-code-live`. The labels
+in `docs/data/retrieval_dev_set/code_labels.csv` name, for the 31 scored criteria, the source
+symbols a tester has to read, and for 5 of them an existing test. The query is the criterion id
+and text only; test generation also searches with the pull request and reads the changed files.
+
+| Group | Run | recall@1 | recall@3 | recall@5 | MRR |
+|---|---|---|---|---|---|
+| source (31 criteria) | simulated | 0.559 | 0.801 | 0.892 | 0.762 |
+| source (31 criteria) | live | 0.468 | 0.801 | 0.876 | 0.703 |
+| existing tests (5 criteria) | live | 0.800 | 0.800 | 1.000 | 0.840 |
+
+Retrieval of code is weaker than retrieval of the specification (live recall@3 0.935).
+`RequestData`, the input contract of the API, is not found within 5 results for AC-101-2,
+AC-101-4 and AC-101-5. Nothing was tuned on these numbers. The labels are by one person, and
+five test criteria are too few to say anything about test retrieval.
+
+## Ticket review prompt versions (live, gpt-oss-20b)
+
+Measured on 2026-12-29 with `make eval-review-quality`, one run per version, retrieved context,
+the same 34 labelled criteria, called directly through Groq.
+
+| Measure | v1 | v2 | v3 (default) |
+|---|---|---|---|
+| valid calls | 10/11 | 11/11 | 11/11 |
+| ambiguous criteria flagged | 3/3 | 1/3 | 3/3 |
+| clear criteria flagged | 27/27 | 9/31 | 17/31 |
+| findings per valid call | 5.20 | 1.55 | 3.09 |
+| contradiction findings (none labelled) | 9 | 1 | 1 |
+
+v3 keeps every ambiguous criterion and flags far fewer clear ones than v1, so it stays the
+default. It still flags more than half of the clear criteria. v2 is quieter but misses two of
+the three ambiguous ones. One run of one model; the findings were not classified by hand.
+
+## Manual case drafts that pass validation
+
+On 2026-12-29 the model (through LiteLLM) drafted cases for TX-101 to TX-108 once. The same
+recorded answers were then scored with the old and the new validation rule.
+
+| Rule | Cases accepted | Criteria with a case |
+|---|---|---|
+| Basis must quote the criterion line | 8 of 23 | 7 of 31 |
+| Criterion line is added when the basis quotes only the specification | 16 of 23 | 13 of 31 |
+
+Every basis line still has to be copied from the criterion or the specification; most of the
+remaining rejections quote part of a specification line. Acceptance says nothing about whether
+a case is good, and the model often drafts fewer cases than there are criteria.
+
+## Test generation from approved cases (TX-107, live, dry run)
+
+Command: `python -m backend.api.assistant_api.evaluation.test_generation --ticket TX-107
+--pull-url <PR #18> --out <dir>` (PR #18 head `118519c`). Steps 2 and 3 run with the real
+model, every drafted case that passes validation is approved automatically, and nothing
+is published. Generated files were read, then run on a checkout of the PR head.
+
+Each row is a single run, not an average. The gateway caches identical requests, so a
+rerun with unchanged requests repeats the recorded answers. A run takes about 6 to 11
+minutes because of the provider rate limits.
+
+| Run | Model | Tests written | Result on PR #18 | Why the rest is missing or fails |
+| --- | --- | --- | --- | --- |
+| First, only AC-107-1 had approved cases | gpt-oss-20b | 2 | 2 passed | AC-107-2 and AC-107-3 had no approved case |
+| Several runs before the fixes below | gpt-oss-20b | 0 | not run | Refused imports (`os`, `requests`, `sqlalchemy`), bare module names listed as imports; one GitHub read timeout |
+| After the import, network and `sqlalchemy` changes | gpt-oss-20b | 2 | 2 passed | AC-107-2: bare module names listed as imports |
+| Same recorded answers, after accepting bare module names | gpt-oss-20b | 3 | 2 passed, 1 failed | AC-107-2 test never fakes the download and reads a second, empty database |
+| Prompt asks for offline tests and one database file | gpt-oss-20b | 0 | not run | Correctly refused: one test used `os.environ`, the other `monkeypatch.getenv`, which pytest does not have |
+| Same prompt, larger model | gpt-oss-120b | 4 | 2 passed, 2 failed | AC-107-2 and the extra test: expect a quarantine table although no row is quarantined, compare the stored hash with a URL, patch a reader the code does not use |
+
+Findings:
+
+- AC-107-1 (input validation, no state) gives correct tests. AC-107-2 (idempotent
+  ingestion: download and database) has not produced a correct test with either model.
+- Every failure read so far is a defect in the generated test, not in the application.
+  Both AC-107-2 tests that ran also downloaded the real data set, so the prompt's offline
+  rule is not enforced; blocking network access during the run would enforce it.
+- Human review of the generated pull request stays necessary.
+- Not changed: refused code is not sent back to the model for a correction (refused
+  imports are). Whether it should be is a team decision.
+
+Changes made from these runs: `sqlalchemy` and `sqlite3` are allowed; `requests` and
+`httpx` may be imported only to replace them or raise their exceptions; a bare module
+name in the import list is read as an import statement and passes the same filter; a
+refused criterion no longer discards the other criteria; the request lists the allowed
+imports.
+
 ## Completed
 
 | Item | Status |

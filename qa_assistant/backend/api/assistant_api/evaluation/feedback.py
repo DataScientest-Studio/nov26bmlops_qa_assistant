@@ -1,4 +1,4 @@
-"""Turn reviewer votes on citations and findings into a retrieval signal.
+"""Report what reviewers made of the assistant's output.
 
 Reviewers vote helpful or not helpful on a spec passage a report cites and on the passages
 that back a model finding. This report groups the votes that still match their review by
@@ -7,6 +7,9 @@ inspect: a chunking problem, a wrong retrieval, or a dev-set case to add.
 
 Votes are reviewer opinions, not ground truth. The report reads them and changes nothing;
 a human decides what becomes a dev-set case.
+
+It also counts what happened to the manual test cases proposed on Trello cards: approved
+as written, approved after an edit, linked as a duplicate, or not approved.
 
     python -m backend.api.assistant_api.evaluation.feedback [--min-votes N] [--json]
 """
@@ -114,6 +117,18 @@ def render(report: dict) -> str:
     return "\n".join(lines)
 
 
+def render_cases(counts: dict[str, int]) -> str:
+    if not counts["proposed"]:
+        return "Manual test cases: none generated yet."
+    return (
+        f"Manual test cases: {counts['proposed']} proposed; "
+        f"{counts['approved_unchanged']} approved unchanged, "
+        f"{counts['approved_edited']} approved after an edit, "
+        f"{counts['linked_duplicate']} linked as duplicate, "
+        f"{counts['not_approved']} not approved."
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Report reviewer votes by spec section")
     parser.add_argument("--min-votes", type=int, default=DEFAULT_MIN_VOTES)
@@ -122,12 +137,17 @@ def main(argv: list[str] | None = None) -> int:
 
     from backend.api.assistant_api.core.config import Settings
     from backend.api.assistant_api.store.database import Database
+    from backend.api.assistant_api.store.manual_test_cases import ManualTestCaseStore
     from backend.api.assistant_api.store.reviews import ReviewStore
 
     settings = Settings.from_env()
-    votes = ReviewStore(Database(settings.database_path)).feedback_votes()
-    report = build_report(votes, args.min_votes)
-    print(json.dumps(report, indent=2) if args.json else render(report))
+    database = Database(settings.database_path)
+    report = build_report(ReviewStore(database).feedback_votes(), args.min_votes)
+    cases = ManualTestCaseStore(database).outcome_counts()
+    if args.json:
+        print(json.dumps({**report, "manual_test_cases": cases}, indent=2))
+    else:
+        print(f"{render(report)}\n\n{render_cases(cases)}")
     return 0
 
 

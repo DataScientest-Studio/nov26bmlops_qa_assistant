@@ -124,3 +124,15 @@ def test_only_an_approver_may_approve_or_link_a_case(tmp_path):
 
     assert (approved.status_code, linked.status_code) == (403, 403)
     assert store.get_case(draft["case_id"])["status"] == "draft"
+
+
+def test_reviewer_outcomes_of_proposed_cases_are_counted(tmp_path):
+    client, store = setup_api(tmp_path)
+    draft = add_draft(store, "action-1", "card-1", "TX-107", "Approved as written")
+    add_draft(store, "action-2", "card-2", "TX-108", "Left as draft")
+    client.post(f"/test-cases/{draft['case_id']}/approve", json={"revision": draft["revision"]})
+
+    assert store.outcome_counts() == {
+        "proposed": 2, "approved_unchanged": 1, "approved_edited": 0,
+        "linked_duplicate": 0, "not_approved": 1,
+    }

@@ -1,11 +1,14 @@
 # Makefile
 
-.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up local-llm-up ingest eval eval-live eval-hybrid eval-review eval-review-quality eval-local-llm flush-test-cases feedback-report
+.PHONY: up down build rebuild logs test tests requirements demo monitoring rag-up local-llm-up ingest eval eval-live eval-hybrid eval-review eval-review-quality eval-local-llm flush-test-cases feedback-report eval-code eval-code-live
 
 # A local .env may switch on the model, the index or hybrid retrieval. Commands that need none
 # of them blank those settings (a blank value counts as unset), so they run the same with or
 # without an .env.
-NO_MODEL = PROXY_URL= PROXY_KEY= LLM_REVIEW_ENABLED= RAG_HYBRID_ENABLED=
+# The board and GitHub integrations need the model, so they are switched off with it.
+NO_PLATFORMS = TRELLO_ENABLED= TRELLO_REVIEW_ENABLED= TRELLO_REVIEW_COMMENT_ENABLED= \
+	GITHUB_ENABLED= GITHUB_REVIEW_ENABLED= GITHUB_REVIEW_COMMENT_ENABLED=
+NO_MODEL = PROXY_URL= PROXY_KEY= LLM_REVIEW_ENABLED= RAG_HYBRID_ENABLED= $(NO_PLATFORMS)
 NO_INDEX = MEILI_URL= MEILI_KEY= RAG_ENABLED=
 
 # Commit of the inspected checkout, recorded in review reports.
@@ -61,7 +64,7 @@ local-llm-up:
 # Index the specification, TaxiFare source, user stories and existing tests (idempotent).
 # Runs on the host against the published Meilisearch port; needs make rag-up first.
 ingest:
-	$(NO_MODEL) MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} uv run python -m backend.api.assistant_api.rag.ingest
+	MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} uv run python -m backend.api.assistant_api.rag.ingest
 
 # Permanently clear generated manual cases; requires the RAG profile and confirmation.
 flush-test-cases:
@@ -86,6 +89,13 @@ eval-live:
 # Reviewer votes on cited passages, grouped by specification section (reads the workflow database).
 feedback-report:
 	$(NO_MODEL) $(NO_INDEX) uv run python -m backend.api.assistant_api.evaluation.feedback $(FEEDBACK_REPORT_ARGS)
+
+# Retrieval of application source and existing tests, as used to write tests.
+eval-code:
+	$(NO_MODEL) $(NO_INDEX) SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.code_retrieval
+
+eval-code-live:
+	$(NO_MODEL) MEILI_URL=$${MEILI_URL_HOST:-http://localhost:7700} SUT_CHECKOUT_PATH=$${SUT_CHECKOUT_PATH:-..} uv run python -m backend.api.assistant_api.evaluation.code_retrieval --live
 
 # Evaluate against the live index and internal TEI without changing running services.
 eval-hybrid:

@@ -428,6 +428,27 @@ class ManualTestCaseStore:
             )
         return result
 
+    def outcome_counts(self) -> dict[str, int]:
+        """What reviewers did with the generated cases. An edit raises the revision."""
+        with self._database.transaction() as db:
+            rows = db.execute(
+                "SELECT status, revision > 1 AS edited, COUNT(*) AS n "
+                "FROM manual_test_cases GROUP BY status, edited"
+            ).fetchall()
+        counts = dict.fromkeys(
+            ("proposed", "approved_unchanged", "approved_edited", "linked_duplicate",
+             "not_approved"), 0
+        )
+        for row in rows:
+            key = {
+                "approved": "approved_edited" if row["edited"] else "approved_unchanged",
+                "linked": "linked_duplicate",
+                "draft": "not_approved",
+            }[row["status"]]
+            counts[key] += row["n"]
+            counts["proposed"] += row["n"]
+        return counts
+
     def label_requests(self) -> list[dict[str, str]]:
         """Cards whose approved cases changed since their label was last checked."""
         with self._database.transaction() as db:
