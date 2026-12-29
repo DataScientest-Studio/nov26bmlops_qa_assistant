@@ -263,6 +263,35 @@ def test_recent_generations_show_ticket_id_and_readable_timestamp(api):
     assert any("Approved test cases already cover" in item.value for item in app.caption)
 
 
+def test_recent_generations_explain_missing_specification(api):
+    outcome = "missing_specification"
+    summary = "no referenced specification available"
+    comment = "No referenced specification passages were available."
+    def get(url, headers, timeout):
+        if url.endswith("/test-cases/generations"):
+            return Response([{
+                "action_id": "action-1",
+                "card_id": "card-1",
+                "ticket_id": "TX-107",
+                "state": "completed",
+                "case_count": 0,
+                "generation_outcome": outcome,
+                "comment": comment,
+                "created_at": "2026-01-01T12:30:00+00:00",
+                "questions": [],
+            }])
+        if "/test-cases?" in url:
+            return Response([])
+        return Response(SUMMARY)
+
+    api.get.side_effect = get
+    app = open_page("Test case review")
+
+    assert not app.exception
+    assert any(summary in item.value for item in app.markdown)
+    assert any(comment in item.value for item in app.caption)
+
+
 def test_approved_cases_table_has_the_requested_columns(api):
     approved = {
         **CASE,

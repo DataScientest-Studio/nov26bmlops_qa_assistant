@@ -105,32 +105,40 @@ sequenceDiagram
                     Worker->>RAG: Retrieve referenced specification context
                     RAG-->>Worker: Available passages
                 end
-                Worker->>LLM: Request cases for uncovered criteria
-                LLM-->>Worker: Cases and questions
-                Worker->>Worker: Validate cases and evidence
-                Worker->>DB: Save valid drafts, questions and outcome
-                Worker->>Trello: Post generation result
-                alt Valid drafts exist
-                    QA->>UI: Review and optionally edit drafts
-                    QA->>UI: Approve a case
-                    UI->>API: Submit approval
-                    API->>API: Check the user is an approver
-                    API->>DB: Save approval, queue indexing and label check
-                    Worker->>Trello: Apply TC_Gen_Completed when all criteria are approved
-                    Worker->>DB: Claim index job
-                    Worker->>Index: Index approved case
-                    Worker->>DB: Record indexing result
-                else No cases returned
-                    Worker->>Trello: Apply blocked
-                else No generated case passes validation
-                    Worker->>Trello: Apply Review_Error
+                alt No referenced specification passages are available
+                    Worker->>Trello: Comment on missing specification
+                    Worker->>Trello: Apply TC_Gen_Error
+                else Referenced specification passages are available
+                    Worker->>LLM: Request cases for uncovered criteria
+                    LLM-->>Worker: Cases and questions
+                    Worker->>Worker: Validate cases and evidence
+                    Worker->>DB: Save drafts only if all generated cases pass validation
+                    Worker->>Trello: Post generation result
+                    alt Valid drafts exist
+                        QA->>UI: Review and optionally edit drafts
+                        QA->>UI: Approve a case
+                        UI->>API: Submit approval
+                        API->>API: Check the user is an approver
+                        API->>DB: Save approval, queue indexing and label check
+                        Worker->>Trello: Apply TC_Gen_Completed when all criteria are approved
+                        Worker->>DB: Claim index job
+                        Worker->>Index: Index approved case
+                        Worker->>DB: Record indexing result
+                    else No cases returned
+                        Worker->>Trello: Apply blocked
+                    else Any generated case fails validation
+                        Worker->>Trello: Apply TC_Gen_Error
+                    end
                 end
             end
         end
     end
 ```
 
-Generation errors can also result in `Review_Error`. `TC_Gen_Completed`
+If no referenced specification passage is available, generation is skipped and
+the card receives an explanatory comment and `TC_Gen_Error`. Other generation
+errors can also result in `TC_Gen_Error`; uncertain comment delivery is not
+automatically repeated. `TC_Gen_Completed`
 means every acceptance criterion has an approved case. Index failures are visible in Streamlit and can be retried there.
 
 ## UC-22: Generate pytest tests from approved cases

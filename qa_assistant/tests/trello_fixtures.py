@@ -3,7 +3,7 @@
 from backend.adapters.github.pulls import ChangedFile, PullRequest
 from backend.adapters.trello.models import Attachment, Card
 
-LABELS = ("Reviewing", "TC_Gen_In_Progress", "TC_Gen_Completed", "Refinement_Completed",
+LABELS = ("Reviewing", "TC_Gen_In_Progress", "TC_Gen_Completed", "TC_Gen_Error", "Refinement_Completed",
           "Test_Gen_In_Progress", "Test_Gen_Completed", "Test_Gen_Error",
           "Review_Error", "blocked", "Answers_Provided")
 PULL_URL = "https://github.com/acme/taxi/pull/7"

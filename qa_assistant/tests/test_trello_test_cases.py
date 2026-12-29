@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 from backend.adapters.trello.client import MemoryBoard
 from backend.adapters.trello.models import BoardEvent, Card
 from backend.api.assistant_api.core.schemas import (
@@ -13,15 +14,17 @@ from backend.api.assistant_api.store.manual_test_cases import ManualTestCaseStor
 from backend.api.assistant_api.workflow.trello_test_cases import (
     BLOCKED_LABEL,
     ManualTestCasePipeline,
-    REVIEW_ERROR_LABEL,
+    TEST_CASES_ERROR_LABEL,
     TEST_CASES_GENERATING_LABEL,
     TEST_CASES_GENERATED_LABEL,
+    _validate_generated_cases,
 )
 
 
 AC107_1 = "An invalid month or a limit under 100 fails before anything is downloaded."
 AC107_2 = "Ingesting the same source twice does not duplicate valid or quarantined rows."
 AC107_3 = "Quarantined rows are stored with their reason."
+SPEC_LINE = "- month must be 1 to 12 and limit at least 100."
 
 
 def case_for(
@@ -32,6 +35,7 @@ def case_for(
     preconditions=None,
     steps=None,
     expected="The requirement is met.",
+    basis=SPEC_LINE,
 ):
     return ManualTestCase(
         title=title,
@@ -41,7 +45,7 @@ def case_for(
         preconditions=preconditions or ["A temporary SQLite database is configured."],
         steps=steps or ["Ingest the same source twice."],
         expected=expected,
-        basis=criterion,
+        basis=basis,
     )
 
 
@@ -53,14 +57,14 @@ def case():
 class FakeRetriever:
     def __init__(self, specification=None):
         self.calls = []
-        self.specification = specification or [Passage(chunk=Chunk(
+        self.specification = specification if specification is not None else [Passage(chunk=Chunk(
             key="spec-3",
             kind=ChunkKind.SPEC,
             source="docs/spec.md",
             version="1",
             content_hash="hash",
             section="3",
-            text="- month must be 1 to 12 and limit at least 100.",
+            text=SPEC_LINE,
         ))]
 
     def search(self, query, *, k=5, kind=None, filters=None):
@@ -150,7 +154,7 @@ FULL_TX107_DESCRIPTION = (
 def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp_path):
     board = MemoryBoard(labels=(
         "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
-        REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+        TEST_CASES_ERROR_LABEL, BLOCKED_LABEL, "Review_Error",
     ))
     card = Card(
         id="card-1",
@@ -161,7 +165,7 @@ def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp
             "### Reference\n- §3 Ingestion"
         ),
         list_name="In Progress",
-        labels=("Refinement_Completed",),
+        labels=("Refinement_Completed", TEST_CASES_ERROR_LABEL, "Review_Error"),
         attachments=(),
     )
     board.add_card(card)
@@ -184,6 +188,8 @@ def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp
     assert len(board.comments) == 1
     assert "1 manual test case" in board.comments[0][1]
     assert board.card(card.id).desc == card.desc
+    assert TEST_CASES_ERROR_LABEL not in board.card(card.id).labels
+    assert "Review_Error" in board.card(card.id).labels
     # Drafts are not approval.
     assert TEST_CASES_GENERATED_LABEL not in board.card(card.id).labels
 
@@ -201,7 +207,7 @@ def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp
 def test_rerun_with_every_criterion_approved_creates_no_new_drafts(tmp_path):
     board = MemoryBoard(labels=(
         "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
-        REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+        TEST_CASES_ERROR_LABEL, BLOCKED_LABEL,
     ))
     card = Card(
         id="card-107",
@@ -298,7 +304,7 @@ def test_generation_uses_linked_approved_cases_and_only_referenced_spec(tmp_path
     assert result.cases == [case()]
 
 
-def test_generated_cases_with_bad_criteria_or_unsupported_details_are_excluded(tmp_path):
+def test_generated_cases_with_bad_criteria_or_unsupported_details_fail_the_batch(tmp_path):
     board = MemoryBoard()
     card = Card(
         id="card-107",
@@ -344,12 +350,160 @@ def test_generated_cases_with_bad_criteria_or_unsupported_details_are_excluded(t
 
     result = pipeline._generate(card, "TX-107")
 
-    assert result.cases == [valid]
-    assert result.outcome == "generated_with_warnings"
+    assert result.cases == []
+    assert result.outcome == "validation_failed"
     assert len(result.warnings) == 4
     assert any("criterion text does not match" in warning for warning in result.warnings)
     assert any("Quarantine threshold exceeded" in warning for warning in result.warnings)
     assert any("limit=50 is below" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize(
+    ("basis", "is_valid"),
+    [
+        (SPEC_LINE, True),
+        (f"{AC107_1}\n{SPEC_LINE}", True),
+        (AC107_1, False),
+        ("month must be 1 to 12 and limit at least 100.", True),
+        ("* month must be 1 to 12 and limit at least 100.", True),
+        ("- Month must be 1 to 12 and limit at least 100.", False),
+        ("- month must be 1 to 12 and limit  at least 100.", False),
+        ("- month must be 1 to 12", False),
+        (f"{SPEC_LINE}\nUnsupported statement.", False),
+    ],
+)
+def test_basis_requires_a_verbatim_specification_line(basis, is_valid):
+    proposed = case_for("AC-107-1", AC107_1, basis=basis)
+
+    valid, warnings = _validate_generated_cases(
+        ManualTestCaseSet(cases=[proposed], questions=[]),
+        {"AC-107-1": AC107_1},
+        [f"## 3. Ingestion\n\n{SPEC_LINE}"],
+    )
+
+    assert bool(valid) is is_valid
+    assert bool(warnings) is not is_valid
+
+
+def test_tx108_case_accepts_exact_spec_quote_without_repeating_criterion():
+    criterion = "The champion alias moves only after the model and its artifacts are stored."
+    spec_line = "- The `champion` alias moves only after the model and its artifacts are stored."
+    proposed = case_for("AC-108-4", criterion, basis=spec_line)
+
+    valid, warnings = _validate_generated_cases(
+        ManualTestCaseSet(cases=[proposed], questions=[]),
+        {"AC-108-4": criterion},
+        [f"## 4. Training and promotion\n\n{spec_line}"],
+    )
+
+    assert valid == [proposed]
+    assert warnings == []
+
+
+@pytest.mark.parametrize(
+    ("criterion_id", "criterion", "spec_line"),
+    [
+        (
+            "AC-108-2",
+            "The candidate is promoted only if there is no champion or if its error is strictly lower; a tie keeps the champion.",
+            "- `should_promote(candidate_rmse, champion_rmse)` is true when there is no champion (`None`) or when the candidate RMSE is strictly lower. A tie keeps the champion.",
+        ),
+        (
+            "AC-108-3",
+            "Every candidate is registered as a new version, promoted or not, with its metrics, parameters and training sample.",
+            "- Every candidate is registered as a new version of `NYC_Taxi_Fare_Model`, promoted or not.",
+        ),
+        (
+            "AC-108-4",
+            "The champion alias moves only after the model and its artifacts are stored.",
+            "- The `champion` alias moves only after the model and its artifacts are stored.",
+        ),
+    ],
+)
+def test_tx108_quotes_without_markdown_bullets_are_accepted(criterion_id, criterion, spec_line):
+    proposed = case_for(criterion_id, criterion, basis=spec_line.removeprefix("- "))
+
+    valid, warnings = _validate_generated_cases(
+        ManualTestCaseSet(cases=[proposed], questions=[]),
+        {criterion_id: criterion},
+        [spec_line],
+    )
+
+    assert valid == [proposed]
+    assert warnings == []
+
+
+def test_tx108_reported_basis_quotes_accept_all_five_cases(tmp_path):
+    criteria = {
+        "AC-108-1": "Candidate and champion are scored on the same validation data.",
+        "AC-108-2": "The candidate is promoted only if there is no champion or if its error is strictly lower; a tie keeps the champion.",
+        "AC-108-3": "Every candidate is registered as a new version, promoted or not, with its metrics, parameters and training sample.",
+        "AC-108-4": "The champion alias moves only after the model and its artifacts are stored.",
+    }
+    spec_lines = [
+        "- The candidate and the current champion are scored on the same validation split (RMSE).",
+        "- `should_promote(candidate_rmse, champion_rmse)` is true when there is no champion (`None`) or when the candidate RMSE is strictly lower. A tie keeps the champion.",
+        "- Every candidate is registered as a new version of `NYC_Taxi_Fare_Model`, promoted or not.",
+        "- The `champion` alias moves only after the model and its artifacts are stored.",
+    ]
+    proposed = [
+        case_for("AC-108-1", criteria["AC-108-1"], basis=spec_lines[0]),
+        case_for("AC-108-2", criteria["AC-108-2"], basis=spec_lines[1][2:]),
+        case_for("AC-108-2", criteria["AC-108-2"], basis=spec_lines[1][2:]),
+        case_for("AC-108-3", criteria["AC-108-3"], basis=spec_lines[2][2:]),
+        case_for("AC-108-4", criteria["AC-108-4"], basis=spec_lines[3][2:]),
+    ]
+    passage = Passage(chunk=Chunk(
+        key="spec-4", kind=ChunkKind.SPEC, source="docs/FUNCTIONAL_SPEC.md",
+        version="1", content_hash="hash", section="4", text="\n".join(spec_lines),
+    ))
+    card = Card(
+        id="card-108", name="TX-108: Training and promotion",
+        desc="\n".join(
+            ["### Acceptance criteria", *[f"- {key}: {value}" for key, value in criteria.items()],
+             "### Reference", "- §4 Training and promotion"]
+        ),
+        list_name="In Progress", labels=("Refinement_Completed",), attachments=(),
+    )
+    writer = FakeWriter(ManualTestCaseSet(cases=proposed, questions=[]))
+    pipeline, _, _, _ = make_pipeline(tmp_path, MemoryBoard(), writer, FakeRetriever([passage]))
+
+    result = pipeline._generate(card, "TX-108")
+
+    assert result.outcome == "generated"
+    assert result.cases == proposed
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize("with_reference", [True, False])
+def test_missing_specification_is_commented_and_sets_generation_error(tmp_path, with_reference):
+    board = MemoryBoard(labels=(
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        TEST_CASES_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    description = FULL_TX107_DESCRIPTION if with_reference else FULL_TX107_DESCRIPTION.split(
+        "### Reference"
+    )[0]
+    card = Card(
+        id="card-107", name="TX-107: Ingestion", desc=description,
+        list_name="In Progress", labels=("Refinement_Completed",), attachments=(),
+    )
+    board.add_card(card)
+    writer = FakeWriter()
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, writer, FakeRetriever([]))
+    pipeline.enqueue(BoardEvent("missing-spec", "card_moved", card.id, "qa", "To Do", "In Progress"))
+
+    assert pipeline.run_once() is True
+    assert pipeline.run_once() is True
+    assert pipeline.run_once() is True
+
+    assert writer.data is None
+    assert store.list_cases("draft") == []
+    assert store.list_generations()[0]["generation_outcome"] == "missing_specification"
+    assert "no referenced specification passages were available" in board.comments[0][1]
+    assert "Check the card's § reference and the indexed specification." in board.comments[0][1]
+    assert TEST_CASES_ERROR_LABEL in board.card(card.id).labels
+    assert TEST_CASES_GENERATING_LABEL not in board.card(card.id).labels
 
 
 def test_no_valid_generated_cases_are_reported_as_validation_failure(tmp_path):
@@ -378,17 +532,17 @@ def test_no_valid_generated_cases_are_reported_as_validation_failure(tmp_path):
     assert result.warnings
 
 
-def test_validation_failure_is_commented_and_sets_review_error(tmp_path):
+def test_validation_failure_is_commented_and_sets_generation_error(tmp_path):
     board = MemoryBoard(labels=(
         "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
-        REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+        TEST_CASES_ERROR_LABEL, BLOCKED_LABEL, "Review_Error",
     ))
     card = Card(
         id="card-107",
         name="TX-107: Ingestion",
         desc=FULL_TX107_DESCRIPTION,
         list_name="In Progress",
-        labels=("Refinement_Completed",),
+        labels=("Refinement_Completed", "Review_Error"),
         attachments=(),
     )
     board.add_card(card)
@@ -405,16 +559,75 @@ def test_validation_failure_is_commented_and_sets_review_error(tmp_path):
 
     assert store.list_cases("draft") == []
     assert store.list_generations()[0]["generation_outcome"] == "validation_failed"
-    assert "no generated test cases passed ticket-scope validation" in board.comments[0][1]
-    assert REVIEW_ERROR_LABEL in board.card(card.id).labels
+    assert "manual test case generation failed ticket-scope validation" in board.comments[0][1]
+    assert TEST_CASES_ERROR_LABEL in board.card(card.id).labels
+    assert "Review_Error" in board.card(card.id).labels
     assert TEST_CASES_GENERATED_LABEL not in board.card(card.id).labels
     assert BLOCKED_LABEL not in board.card(card.id).labels
+
+
+def test_rejected_candidate_prevents_all_new_drafts_and_sets_error(tmp_path):
+    board = MemoryBoard(labels=(
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        TEST_CASES_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    card = Card(
+        id="card-107", name="TX-107: Ingestion", desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress", labels=("Refinement_Completed",), attachments=(),
+    )
+    board.add_card(card)
+    valid = case_for("AC-107-2", AC107_2, title="Valid case")
+    invalid = case_for("AC-107-3", AC107_3, title="Invalid case", basis="Unsupported source.")
+    writer = FakeWriter(ManualTestCaseSet(cases=[valid, invalid], questions=[]))
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, writer)
+    store.enqueue(BoardEvent("existing", "card_moved", "other-card", "qa"))
+    store.update_job("existing", "processing")
+    store.save_generation("existing", "TX-106", [valid], [])
+    store.update_job("existing", "completed")
+    pipeline.enqueue(BoardEvent("partial", "card_moved", card.id, "qa", "To Do", "In Progress"))
+
+    assert pipeline.run_once() is True
+    assert pipeline.run_once() is True
+    assert pipeline.run_once() is True
+
+    assert [draft["source_action_id"] for draft in store.list_cases("draft")] == ["existing"]
+    generation = next(job for job in store.list_generations() if job["action_id"] == "partial")
+    assert generation["generation_outcome"] == "validation_failed"
+    assert generation["case_count"] == 0
+    assert "no drafts were created" in board.comments[0][1]
+    assert "Invalid case" in board.comments[0][1]
+    assert TEST_CASES_ERROR_LABEL in board.card(card.id).labels
+    assert TEST_CASES_GENERATING_LABEL not in board.card(card.id).labels
+
+
+def test_generation_exception_sets_generation_error_without_removing_review_error(tmp_path):
+    class FailingWriter(FakeWriter):
+        def write(self, data):
+            raise ValueError("generation failed")
+
+    board = MemoryBoard(labels=(
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        TEST_CASES_ERROR_LABEL, BLOCKED_LABEL, "Review_Error",
+    ))
+    card = Card(
+        id="card-107", name="TX-107: Ingestion", desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress", labels=("Refinement_Completed", "Review_Error"), attachments=(),
+    )
+    board.add_card(card)
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, FailingWriter())
+    pipeline.enqueue(BoardEvent("failed-action", "card_moved", card.id, "qa", "To Do", "In Progress"))
+
+    assert pipeline.run_once() is True
+    assert store.list_generations()[0]["state"] == "failed"
+    assert TEST_CASES_ERROR_LABEL in board.card(card.id).labels
+    assert "Review_Error" in board.card(card.id).labels
+    assert TEST_CASES_GENERATING_LABEL not in board.card(card.id).labels
 
 
 def test_missing_human_approved_label_skips_generation(tmp_path):
     board = MemoryBoard(labels=(
         TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
-        REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+        TEST_CASES_ERROR_LABEL, BLOCKED_LABEL,
     ))
     board.add_card(Card(
         id="card-2",
@@ -440,7 +653,7 @@ def test_missing_human_approved_label_skips_generation(tmp_path):
 def test_questions_without_cases_are_available_in_generation_history(tmp_path):
     board = MemoryBoard(labels=(
         "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
-        REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+        TEST_CASES_ERROR_LABEL, BLOCKED_LABEL,
     ))
     board.add_card(Card(
         id="card-4",

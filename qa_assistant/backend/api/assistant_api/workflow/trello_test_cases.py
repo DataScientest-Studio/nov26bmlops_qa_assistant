@@ -40,7 +40,7 @@ logger = logging.getLogger("qa_assistant.trello_test_cases")
 REFINEMENT_COMPLETED_LABEL = "Refinement_Completed"
 TEST_CASES_GENERATING_LABEL = "TC_Gen_In_Progress"
 TEST_CASES_GENERATED_LABEL = "TC_Gen_Completed"
-REVIEW_ERROR_LABEL = "Review_Error"
+TEST_CASES_ERROR_LABEL = "TC_Gen_Error"
 BLOCKED_LABEL = "blocked"
 DUPLICATE_BATCH_SIZE = 20
 SPEC_RETRIEVAL_LIMIT = 100
@@ -180,7 +180,7 @@ class ManualTestCasePipeline:
                 self.board.update_labels(
                     card_id,
                     add=(TEST_CASES_GENERATING_LABEL,),
-                    remove=(TEST_CASES_GENERATED_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL),
+                    remove=(TEST_CASES_GENERATED_LABEL, TEST_CASES_ERROR_LABEL, BLOCKED_LABEL),
                 )
                 generation = self._generate(card, ticket_id)
                 self.store.save_generation(
@@ -207,7 +207,7 @@ class ManualTestCasePipeline:
                 try:
                     self.board.update_labels(
                         card_id,
-                        add=(REVIEW_ERROR_LABEL,),
+                        add=(TEST_CASES_ERROR_LABEL,),
                         remove=(TEST_CASES_GENERATING_LABEL,),
                     )
                 except (ValueError, OSError, requests.RequestException, TrelloError) as label_exc:
@@ -244,6 +244,7 @@ class ManualTestCasePipeline:
                         "already_covered",
                         "no_cases",
                         "validation_failed",
+                        "missing_specification",
                     }
                     and ("manual test case" in comment or outcome != "generated")
                 )
@@ -260,10 +261,10 @@ class ManualTestCasePipeline:
                         and REFINEMENT_COMPLETED_LABEL in card.labels
                     ):
                         outcome = job.get("generation_outcome", "generated")
-                        if outcome == "validation_failed":
+                        if outcome in {"validation_failed", "missing_specification"}:
                             self.board.update_labels(
                                 card_id,
-                                add=(REVIEW_ERROR_LABEL,),
+                                add=(TEST_CASES_ERROR_LABEL,),
                                 remove=(
                                     TEST_CASES_GENERATING_LABEL,
                                     TEST_CASES_GENERATED_LABEL,
@@ -283,7 +284,7 @@ class ManualTestCasePipeline:
                             self.board.update_labels(
                                 card_id,
                                 add=(TEST_CASES_GENERATED_LABEL,) if done else (),
-                                remove=(TEST_CASES_GENERATING_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL),
+                                remove=(TEST_CASES_GENERATING_LABEL, TEST_CASES_ERROR_LABEL, BLOCKED_LABEL),
                             )
                     else:
                         self.board.update_labels(
@@ -330,6 +331,13 @@ class ManualTestCasePipeline:
                 )
                 if _section_is_referenced(passage.chunk.section, sections)
             ]
+        if not any(item.chunk.text.strip() for item in specification):
+            return CaseGenerationResult(
+                [],
+                [],
+                "missing_specification",
+                ["Check the card's § reference and the indexed specification."],
+            )
         context = {
             "ticket": {
                 "title": card.name,
@@ -352,8 +360,10 @@ class ManualTestCasePipeline:
             target_criteria,
             [item.chunk.text for item in specification],
         )
+        if len(valid) < len(generated.cases):
+            return CaseGenerationResult([], generated.questions, "validation_failed", warnings)
         if not valid:
-            outcome = "validation_failed" if generated.cases else "no_cases"
+            outcome = "no_cases"
         elif warnings:
             outcome = "generated_with_warnings"
         else:
@@ -435,9 +445,8 @@ def _approved_case_payload(item: dict[str, Any]) -> dict[str, Any]:
     return _passage_payload(chunk)
 
 
-def _source_line(value: str) -> str:
-    value = re.sub(r"^\s*(?:[-*]\s*)?", "", value)
-    return normalized_text(value.strip().strip("`\"'"))
+def _basis_line(value: str) -> str:
+    return re.sub(r"^[-*+]\s+", "", value.strip())
 
 
 def _validate_generated_cases(
@@ -448,7 +457,7 @@ def _validate_generated_cases(
     valid: list[ManualTestCase] = []
     warnings: list[str] = []
     specification_lines = {
-        _source_line(line)
+        _basis_line(line)
         for passage in specification
         for line in passage.splitlines()
         if line.strip()
@@ -468,11 +477,12 @@ def _validate_generated_cases(
         elif normalized_text(case.criterion) != normalized_text(canonical_text):
             reason = f"criterion text does not match {criterion_id}"
         else:
-            basis_lines = [_source_line(line) for line in case.basis.splitlines() if line.strip()]
-            if normalized_text(canonical_text) not in basis_lines:
-                reason = f"basis does not quote the canonical text of {criterion_id}"
+            basis_lines = [_basis_line(line) for line in case.basis.splitlines() if line.strip()]
+            if not any(line in specification_lines for line in basis_lines):
+                reason = "basis does not quote a complete referenced specification line"
             elif any(
-                line != normalized_text(canonical_text) and line not in specification_lines
+                line not in specification_lines
+                and normalized_text(line) != normalized_text(canonical_text)
                 for line in basis_lines
             ):
                 reason = "basis includes text outside the ticket and referenced specification"

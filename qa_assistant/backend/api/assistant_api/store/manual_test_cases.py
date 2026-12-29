@@ -12,6 +12,7 @@ from backend.api.assistant_api.store.documents import utc_now
 
 GENERATION_OUTCOMES = frozenset({
     "generated", "generated_with_warnings", "already_covered", "no_cases", "validation_failed",
+    "missing_specification",
 })
 
 
@@ -180,7 +181,12 @@ class ManualTestCaseStore:
             )
         elif outcome == "validation_failed":
             comment = (
-                f"QA Assistant: no generated test cases passed ticket-scope validation for "
+                f"QA Assistant: manual test case generation failed ticket-scope validation for "
+                f"{ticket_id}; no drafts were created."
+            )
+        elif outcome == "missing_specification":
+            comment = (
+                f"QA Assistant: no referenced specification passages were available for "
                 f"{ticket_id}; no drafts were created."
             )
         elif case_count == 0:
@@ -200,7 +206,8 @@ class ManualTestCaseStore:
                 warning_lines.append(
                     f"- {len(warnings) - len(warning_lines)} additional case(s) excluded."
                 )
-            comment = f"{comment}\n\nValidation exclusions:\n" + "\n".join(warning_lines)
+            heading = "Action required" if outcome == "missing_specification" else "Validation exclusions"
+            comment = f"{comment}\n\n{heading}:\n" + "\n".join(warning_lines)
             comment = comment[:15_000]
         with self._database.transaction(write=True) as db:
             job = db.execute(

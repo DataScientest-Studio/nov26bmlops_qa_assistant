@@ -848,7 +848,7 @@ access. Hybrid retrieval is not required.
 ### Manual test cases
 
 The board needs the `Refinement_Completed`, `TC_Gen_In_Progress`, `TC_Gen_Completed`,
-`Review_Error`, and `blocked` labels. When a card with
+`TC_Gen_Error`, and `blocked` labels. When a card with
 the `Refinement_Completed` label moves from `To Do` to `In Progress`, the
 assistant parses the card's explicit acceptance criteria and uses only specification
 sections referenced by that card to clarify them; specification-only requirements do not
@@ -858,10 +858,16 @@ sent for generation. If all criteria are covered, no draft is created, the card 
 explanatory comment. `TC_Gen_Completed` is added only when every criterion has an approved
 case; drafts alone do not set it.
 
-Generated cases must use an exact ticket criterion ID and text and cite the criterion in
-their basis. Invalid cases are excluded; valid cases are retained and Trello receives a
-comment explaining exclusions. If no output case passes validation, `Review_Error` is
-applied. If the writer returns no cases for ambiguous or unsupported criteria, the existing
+Generated cases must use the ticket criterion ID and text, and their basis must quote at
+least one complete line from a referenced specification passage verbatim; a leading
+Markdown list marker is optional. Repeating the criterion in the basis is optional.
+If any generated case fails validation, no drafts from that generation are saved and
+Trello receives a comment explaining the exclusions. If no referenced specification
+passage is available, no cases are generated and the card receives an explanatory comment.
+In either situation, `TC_Gen_Error` is applied. Missing criterion coverage without an
+invalid case remains a warning and does not prevent valid drafts from being saved.
+If comment delivery is uncertain, inspect the card before retrying.
+If the writer returns no cases for ambiguous or unsupported criteria, the existing
 `blocked` behavior remains. It does not inspect a pull request, review code, write pytest
 files, or publish a PR. Test cases and generation questions are stored in the shared SQLite
 workflow database (`WORKFLOW_DATABASE_PATH`); the card description is not changed. The card
