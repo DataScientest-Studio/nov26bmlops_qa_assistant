@@ -155,8 +155,9 @@ class GitHubClient:
         """Put the files on an assistant-owned branch and open one pull request for them.
 
         The pull request targets the branch of the reviewed pull request, so the author sees
-        the tests as a separate, reviewable change. An existing branch or pull request is reused,
-        which makes a repeated call after a crash safe.
+        the tests as a separate, reviewable change. An open pull request is left as it is, and a
+        file already changed on the branch is never written over; a repeated call after a crash
+        only finishes what is missing.
         """
         if not self._can_write:
             raise GitHubError("GITHUB_TOKEN is not set, so the tests cannot be pushed")
@@ -166,6 +167,8 @@ class GitHubClient:
         existing = self._call(
             "GET", f"{repo}/pulls", params={"head": f"{pull.owner}:{branch}", "state": "open"}
         )
+        if existing:
+            return existing[0]["html_url"]
         ref = self._call("GET", f"{repo}/git/ref/heads/{quote(branch)}", allow_missing=True)
         if ref is None:
             self._call(
@@ -181,10 +184,14 @@ class GitHubClient:
                 "branch": branch,
             }
             if current and current.get("sha"):
+                original = self._call(
+                    "GET", f"{repo}/contents/{quote(path)}", allow_missing=True,
+                    params={"ref": pull.head_sha},
+                )
+                if not original or original.get("sha") != current["sha"]:
+                    continue
                 payload["sha"] = current["sha"]
             self._call("PUT", f"{repo}/contents/{quote(path)}", json=payload)
-        if existing:
-            return existing[0]["html_url"]
         created = self._call(
             "POST",
             f"{repo}/pulls",
@@ -225,7 +232,6 @@ class MemoryPullRequests:
             raise GitHubError("The pull request comes from a fork; tests cannot be pushed to it")
         for entry in self.published:
             if entry["branch"] == branch:
-                entry["files"] = dict(files)
                 return entry["url"]
         url = f"https://github.com/{pull.owner}/{pull.repo}/pull/{9000 + len(self.published)}"
         self.published.append(

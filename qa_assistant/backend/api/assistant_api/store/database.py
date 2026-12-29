@@ -138,6 +138,21 @@ CREATE TABLE IF NOT EXISTS trello_actions (
     detail TEXT,
     received_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ticket_test_runs (
+    action_id TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    repo TEXT,
+    head_sha TEXT,
+    head_ref TEXT,
+    run_id INTEGER,
+    run_url TEXT,
+    comment TEXT,
+    error_type TEXT,
+    dispatched_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS trello_review_jobs (
     action_id TEXT PRIMARY KEY,
     card_id TEXT NOT NULL,
@@ -195,6 +210,10 @@ CREATE TABLE IF NOT EXISTS manual_test_case_links (
     linked_by TEXT NOT NULL,
     created_at TEXT NOT NULL,
     PRIMARY KEY (case_id, card_id)
+);
+CREATE TABLE IF NOT EXISTS manual_test_case_label_requests (
+    card_id TEXT PRIMARY KEY,
+    ticket_id TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS manual_test_case_revisions (
     case_id TEXT NOT NULL REFERENCES manual_test_cases (case_id),
@@ -278,6 +297,15 @@ class Database:
                 connection.execute(
                     "ALTER TABLE trello_test_case_jobs "
                     "ADD COLUMN generation_outcome TEXT NOT NULL DEFAULT 'generated'"
+                )
+            links = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(manual_test_case_links)")
+            }
+            if "covers_json" not in links:
+                connection.execute(
+                    "ALTER TABLE manual_test_case_links "
+                    "ADD COLUMN covers_json TEXT NOT NULL DEFAULT '[]'"
                 )
             connection.execute(
                 "UPDATE trello_test_case_jobs SET ticket_id=( "

@@ -51,6 +51,23 @@ def get_case_store() -> ManualTestCaseStore:
     return ManualTestCaseStore(Database(settings.database_path))
 
 
+def get_approvers() -> frozenset[str]:
+    settings = Settings.from_env()
+    return settings.test_case_approvers or settings.maintainers
+
+
+def approver(
+    user: str = Depends(get_current_user),
+    allowed: frozenset[str] = Depends(get_approvers),
+) -> str:
+    if user not in allowed:
+        raise HTTPException(
+            status_code=403,
+            detail="Only users listed in TEST_CASE_APPROVERS or MAINTAINERS may approve test cases.",
+        )
+    return user
+
+
 def get_pipeline() -> ManualTestCasePipeline:
     runtime = get_trello()
     if runtime is None or runtime.test_cases is None:
@@ -164,7 +181,7 @@ def check_duplicates(
 def approve_case(
     case_id: str,
     body: ApprovalRequest,
-    user: str = Depends(get_current_user),
+    user: str = Depends(approver),
     store: ManualTestCaseStore = Depends(get_case_store),
 ) -> dict:
     try:
@@ -179,7 +196,7 @@ def approve_case(
 def link_duplicate(
     case_id: str,
     body: LinkDuplicateRequest,
-    user: str = Depends(get_current_user),
+    user: str = Depends(approver),
     store: ManualTestCaseStore = Depends(get_case_store),
 ) -> dict:
     try:

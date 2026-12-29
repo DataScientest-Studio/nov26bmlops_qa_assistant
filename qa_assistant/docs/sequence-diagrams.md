@@ -65,7 +65,7 @@ A blocked or failed review can stop before the model is called.
 
 ## UC-15: Generate manual test cases
 
-Prerequisites: Trello, model-backed workflows, and hybrid RAG are enabled.
+Prerequisites: Trello, model-backed workflows and RAG are enabled.
 
 ```mermaid
 sequenceDiagram
@@ -75,15 +75,15 @@ sequenceDiagram
     participant API as Assistant API
     participant DB as Workflow SQLite
     participant Worker as Manual test-case worker
-    participant RAG as Hybrid RAG
+    participant RAG as RAG retriever
     participant LLM as Model via LiteLLM
     participant UI as Streamlit
     participant Index as Meilisearch
 
     QA->>Trello: Move card from To Do to In Progress
     Trello->>API: Send signed webhook
-    API->>API: Verify signature and hybrid RAG configuration
-    alt Hybrid RAG is not enabled
+    API->>API: Verify signature
+    alt Workflow is not available
         API-->>Trello: Return 503
     else Workflow is available
         API->>DB: Queue generation by action ID
@@ -99,9 +99,8 @@ sequenceDiagram
             Worker->>DB: Load approved cases for ticket
             alt All criteria are already covered
                 Worker->>DB: Save already-covered outcome
-                Worker->>Trello: Comment and apply TC_Gen_Completed
+                Worker->>Trello: Comment on existing coverage
             else Some criteria need cases
-                Worker->>DB: Drain pending indexes and check approved cases
                 opt Card references specification sections
                     Worker->>RAG: Retrieve referenced specification context
                     RAG-->>Worker: Available passages
@@ -112,11 +111,12 @@ sequenceDiagram
                 Worker->>DB: Save valid drafts, questions and outcome
                 Worker->>Trello: Post generation result
                 alt Valid drafts exist
-                    Worker->>Trello: Apply TC_Gen_Completed
                     QA->>UI: Review and optionally edit drafts
                     QA->>UI: Approve a case
                     UI->>API: Submit approval
-                    API->>DB: Save approval and queue indexing
+                    API->>API: Check the user is an approver
+                    API->>DB: Save approval, queue indexing and label check
+                    Worker->>Trello: Apply TC_Gen_Completed when all criteria are approved
                     Worker->>DB: Claim index job
                     Worker->>Index: Index approved case
                     Worker->>DB: Record indexing result
@@ -131,10 +131,9 @@ sequenceDiagram
 ```
 
 Generation errors can also result in `Review_Error`. `TC_Gen_Completed`
-means the generation step completed; it does not mean a human approved every
-draft. Index failures are visible in Streamlit and can be retried there.
+means every acceptance criterion has an approved case. Index failures are visible in Streamlit and can be retried there.
 
-## UC-22: Generate pytest tests from an attached PR
+## UC-22: Generate pytest tests from approved cases
 
 Prerequisites: Trello and RAG are enabled, the model is configured, and the
 GitHub token can publish branches and pull requests in the target repository.
@@ -145,8 +144,8 @@ sequenceDiagram
     actor QA as QA user
     participant Trello
     participant API as Assistant API
-    participant Task as Test-generation background task
     participant DB as Workflow SQLite
+    participant Worker as Test-generation worker
     participant GitHub
     participant RAG as RAG retriever
     participant LLM as Model via LiteLLM
@@ -155,56 +154,33 @@ sequenceDiagram
     QA->>Trello: Move card from In Progress to Ready for test
     Trello->>API: Send signed webhook
     API->>API: Verify signature and transition
-    API->>Trello: Fetch card, labels and attachments
-    Trello-->>API: Card details
-    alt Required labels or exactly one valid PR are missing
-        API-->>Trello: Ignore event
+    API->>DB: Store the job by action ID
+    API-->>Trello: Accept webhook
+    Worker->>DB: Take the oldest unfinished job
+    Worker->>Trello: Fetch card, labels and attachments
+    Worker->>DB: Load approved cases for the ticket
+    alt Label, single PR or approved case is missing
+        Worker->>Trello: Comment with what is missing
     else Eligible card
-        API-->>Trello: Accept webhook and schedule background task
-        Task->>DB: Claim action ID
-        alt Action already claimed
-            Task->>Task: Skip duplicate action
-        else New action
-            Task->>Trello: Apply Test_Gen_In_Progress
-            Task->>GitHub: Fetch attached PR details and diff
-            GitHub-->>Task: PR details and changed files
-            Task->>Task: Check same-repository head and configured token
-            alt Fork PR or missing publishing token
-                Task->>Trello: Apply Test_Gen_Error and comment
-                Task->>DB: Record failure
-            else Publishing is supported
-                loop For each acceptance criterion
-                    Task->>RAG: Retrieve spec, source and test context
-                    RAG-->>Task: Available context
-                    Task->>GitHub: Fetch relevant source files at PR head
-                    GitHub-->>Task: Available source files
-                    Task->>LLM: Request pytest tests or omission reason
-                    LLM-->>Task: Generated result
-                    Task->>Task: Validate and optionally request one correction
-                end
-                Task->>Task: Validate combined results
-                alt Valid tests are available and publishing succeeds
-                    Task->>GitHub: Publish branch and PR targeting attached PR branch
-                    Note over GitHub,CI: Configured CI may start as soon as the PR is published
-                    Task->>Trello: Comment with PR link and omissions
-                    Task->>Trello: Apply Test_Gen_Completed
-                    Task->>DB: Record success
-                    opt GitHub Actions is triggered
-                        GitHub->>CI: Push or PR event
-                        CI->>CI: Run configured checks
-                        CI-->>GitHub: Report check results
-                    end
-                    QA->>GitHub: Review tests and decide whether to merge
-                else Generation, validation, or publishing fails
-                    Task->>Trello: Apply Test_Gen_Error and comment
-                    Task->>DB: Record failure
-                end
-            end
+        Worker->>Trello: Apply Test_Gen_In_Progress
+        Worker->>GitHub: Fetch PR details and diff
+        loop For each criterion with an approved case
+            Worker->>RAG: Retrieve spec, source and test context
+            Worker->>GitHub: Fetch relevant source files at PR head
+            Worker->>LLM: Request tests for the approved cases
+            LLM-->>Worker: Tests or omission reason
+            Worker->>Worker: Validate and optionally request one correction
         end
+        Worker->>GitHub: Publish branch and PR targeting the PR branch
+        GitHub->>CI: Run checks on the test PR
+        Worker->>Trello: Comment with PR link and omissions, apply Test_Gen_Completed
+        QA->>GitHub: Review the tests and merge before Done
     end
 ```
 
-The assistant does not execute or merge generated tests. Publishing can
-succeed before a later Trello update fails, so inspect the card and GitHub PR
-before retrying a failed or uncertain run. Retrieval and model errors can also
-end the generation path early with `Test_Gen_Error`.
+A failure applies `Test_Gen_Error` and is explained on the card. The assistant
+does not execute or merge generated tests. A restart continues stored jobs; an
+open test PR is returned as it is instead of being written again.
+
+The same card move also starts the unit test run on the attached PR when
+`TICKET_TEST_REPOSITORY` is set; its result is commented on the card.

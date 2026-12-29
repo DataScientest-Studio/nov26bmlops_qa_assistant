@@ -10,7 +10,7 @@ import os
 import sqlite3
 from functools import lru_cache
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 
 from backend.adapters.trello.models import TrelloError, parse_event, verify_signature
 from backend.api.assistant_api.core.config import Settings
@@ -44,7 +44,6 @@ def check_webhook(_: TrelloRuntime = Depends(enabled)) -> Response:
 @router.post("/trello/webhook")
 async def receive_webhook(
     request: Request,
-    background: BackgroundTasks,
     runtime: TrelloRuntime = Depends(enabled),
     x_trello_webhook: str | None = Header(default=None),
 ) -> dict:
@@ -116,11 +115,6 @@ async def receive_webhook(
     ):
         if runtime.test_cases is None:
             raise HTTPException(status_code=503, detail="The Trello test-case workflow is unavailable.")
-        if not runtime.test_cases.hybrid_enabled:
-            raise HTTPException(
-                status_code=503,
-                detail="Manual test-case generation requires RAG_HYBRID_ENABLED and TEI_URL.",
-            )
         try:
             state = runtime.test_cases.enqueue(event)
         except CaseConflictError as exc:
@@ -140,38 +134,26 @@ async def receive_webhook(
             state,
         )
         return {"status": "accepted"}
-    if runtime.automation.relevant(event):
-        if runtime.board is None:
-            raise HTTPException(
-                status_code=503,
-                detail="The Trello board is unavailable for test-generation eligibility checks.",
-            )
+    tests_queued = False
+    if runtime.test_runs is not None and runtime.test_runs.relevant(event):
         try:
-            card = runtime.board.card(event.card_id)
-        except TrelloError as exc:
-            logger.error(
-                "Trello test-generation eligibility check failed action_id=%s card_id=%s",
-                event.action_id,
-                event.card_id,
-            )
-            raise HTTPException(
-                status_code=503,
-                detail="Trello test-generation eligibility check unavailable.",
-            ) from exc
-        if not runtime.automation.eligible(event, card):
-            logger.info(
-                "Trello test generation ignored: card prerequisites not met "
-                "action_id=%s card_id=%s",
-                event.action_id,
-                event.card_id,
-            )
-            return {"status": "ignored"}
-        background.add_task(runtime.automation.handle, event, card)
-        logger.info(
-            "Trello test generation accepted action_id=%s card_id=%s",
-            event.action_id,
-            event.card_id,
-        )
+            state = runtime.test_runs.enqueue(event)
+        except (sqlite3.Error, OSError) as exc:
+            logger.error("Ticket test enqueue failed action_id=%s error_type=%s",
+                         event.action_id, type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Ticket test queue unavailable") from exc
+        logger.info("Ticket test run queued action_id=%s card_id=%s queue_state=%s",
+                    event.action_id, event.card_id, state)
+        tests_queued = True
+    if runtime.automation.relevant(event):
+        try:
+            state = runtime.automation.enqueue(event)
+        except (sqlite3.Error, OSError) as exc:
+            logger.error("Trello test generation enqueue failed action_id=%s error_type=%s",
+                         event.action_id, type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Test generation queue unavailable") from exc
+        logger.info("Trello test generation queued action_id=%s card_id=%s queue_state=%s",
+                    event.action_id, event.card_id, state)
         return {"status": "accepted"}
     if event.kind == "label_added" and event.label == "Refinement_Completed":
         logger.info(
@@ -181,4 +163,4 @@ async def receive_webhook(
             event.card_id,
         )
         return {"status": "ignored"}
-    return {"status": "ignored"}
+    return {"status": "accepted" if tests_queued else "ignored"}

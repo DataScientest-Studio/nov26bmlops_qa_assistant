@@ -28,6 +28,8 @@ from backend.api.assistant_api.routes import (
 from backend.api.assistant_api.workflow.github_reviews import GitHubReviewWorker, get_github_review_queue
 from backend.api.assistant_api.workflow.trello_reviews import TrelloReviewWorker, get_trello_review_queue
 from backend.api.assistant_api.workflow.trello_test_cases import TrelloTestCaseWorker
+from backend.api.assistant_api.workflow.ticket_tests import TicketTestWorker
+from backend.api.assistant_api.workflow.trello_test_generation import TrelloTestGenerationWorker
 
 
 @asynccontextmanager
@@ -38,6 +40,8 @@ async def lifespan(app: FastAPI):
     trello_worker = None
     trello_test_case_worker = None
     trello_done_worker = None
+    ticket_test_worker = None
+    generation_worker = None
     settings = Settings.from_env()
     if settings.github_enabled and settings.rag_enabled and not os.getenv(
         "GITHUB_PROJECT_STATUS_FIELD_ID", ""
@@ -61,6 +65,12 @@ async def lifespan(app: FastAPI):
                 runtime.test_cases, runtime.test_cases.store
             )
             trello_test_case_worker.start()
+        if runtime is not None and runtime.test_runs is not None:
+            ticket_test_worker = TicketTestWorker(runtime.test_runs)
+            ticket_test_worker.start()
+        if runtime is not None:
+            generation_worker = TrelloTestGenerationWorker(runtime.automation)
+            generation_worker.start()
     if settings.trello_enabled and settings.rag_enabled:
         trello_done_worker = TrelloDoneWorker(Database(settings.database_path), settings.database_path)
         trello_done_worker.start()
@@ -77,6 +87,10 @@ async def lifespan(app: FastAPI):
             trello_test_case_worker.stop()
         if trello_done_worker is not None:
             trello_done_worker.stop()
+        if ticket_test_worker is not None:
+            ticket_test_worker.stop()
+        if generation_worker is not None:
+            generation_worker.stop()
 
 
 app = FastAPI(

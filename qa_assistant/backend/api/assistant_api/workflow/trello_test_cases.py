@@ -27,6 +27,14 @@ from backend.api.assistant_api.rag.hybrid import TEIError
 from backend.api.assistant_api.rag.index import SearchIndex
 from backend.api.assistant_api.rag.models import Chunk, ChunkKind, Retriever
 from backend.api.assistant_api.store.manual_test_cases import ManualTestCaseStore
+from backend.api.assistant_api.workflow.acceptance import (
+    CRITERION_PATTERN,
+    cases_by_criterion,
+    criterion_parts,
+    normalized_text,
+    parse_criteria,
+    ticket_id_of,
+)
 
 logger = logging.getLogger("qa_assistant.trello_test_cases")
 REFINEMENT_COMPLETED_LABEL = "Refinement_Completed"
@@ -36,7 +44,6 @@ REVIEW_ERROR_LABEL = "Review_Error"
 BLOCKED_LABEL = "blocked"
 DUPLICATE_BATCH_SIZE = 20
 SPEC_RETRIEVAL_LIMIT = 100
-CRITERION_PATTERN = re.compile(r"^(AC-\d+-\d+):\s*(.+?)\s*$")
 SPEC_REFERENCE_PATTERN = re.compile(r"§\s*(\d+(?:\.\d+)*)")
 ERROR_LITERAL_PATTERN = re.compile(
     r'''\b(?:ValueError|TypeError|KeyError|RuntimeError|AssertionError|HTTPException)\s*'''
@@ -66,7 +73,6 @@ class ManualTestCasePipeline:
         *,
         in_progress: str,
         lock_path: Path,
-        hybrid_enabled: bool,
     ) -> None:
         self.store = store
         self.board = board
@@ -76,7 +82,6 @@ class ManualTestCasePipeline:
         self.index = index
         self.in_progress = in_progress
         self.lock_path = lock_path
-        self.hybrid_enabled = hybrid_enabled
 
     def enqueue(self, event: BoardEvent) -> str:
         return self.store.enqueue(event)
@@ -119,14 +124,42 @@ class ManualTestCasePipeline:
             if index_job is not None:
                 self._index_case(index_job)
                 return True
-            return False
+            return self._apply_label_requests()
+
+    def _apply_label_requests(self) -> bool:
+        """Mark cards whose criteria all have an approved case."""
+        changed = False
+        for request in self.store.label_requests():
+            try:
+                card = self.board.card(request["card_id"])
+                if self._all_approved(card, request["ticket_id"]):
+                    self.board.update_labels(card.id, add=(TEST_CASES_GENERATED_LABEL,))
+            except (OSError, requests.RequestException, TrelloError) as exc:
+                logger.error(
+                    "Test case label check failed card_id=%s error_type=%s",
+                    request["card_id"], type(exc).__name__,
+                )
+                continue
+            except ValueError as exc:  # conflicting criteria on the card; a retry cannot help
+                logger.error(
+                    "Test case label check skipped card_id=%s error_type=%s",
+                    request["card_id"], type(exc).__name__,
+                )
+            self.store.finish_label_request(request["card_id"])
+            changed = True
+        return changed
+
+    def _all_approved(self, card: Card, ticket_id: str) -> bool:
+        criteria = parse_criteria(card.desc)
+        approved = self.store.approved_cases_for_ticket(ticket_id)
+        return bool(criteria) and len(cases_by_criterion(criteria, approved)) == len(criteria)
 
     def _process_job(self, job: dict[str, Any], state: str) -> None:
         action_id, card_id = job["action_id"], job["card_id"]
         if state == "processing":
             try:
                 card = self.board.card(card_id)
-                ticket_id = _ticket_id(card.name)
+                ticket_id = ticket_id_of(card.name)
                 self.store.update_job(action_id, "processing", ticket_id=ticket_id)
                 if card.list_name != self.in_progress:
                     self.store.update_job(action_id, "completed")
@@ -244,9 +277,12 @@ class ManualTestCasePipeline:
                                 remove=(TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL),
                             )
                         else:
+                            # Drafts are not approval: the label waits until every
+                            # criterion has an approved case.
+                            done = self._all_approved(card, job["ticket_id"])
                             self.board.update_labels(
                                 card_id,
-                                add=(TEST_CASES_GENERATED_LABEL,),
+                                add=(TEST_CASES_GENERATED_LABEL,) if done else (),
                                 remove=(TEST_CASES_GENERATING_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL),
                             )
                     else:
@@ -264,7 +300,7 @@ class ManualTestCasePipeline:
                 )
 
     def _generate(self, card: Card, ticket_id: str) -> CaseGenerationResult:
-        criteria = _parse_acceptance_criteria(card.desc)
+        criteria = parse_criteria(card.desc)
         if not criteria:
             return CaseGenerationResult(
                 [],
@@ -273,7 +309,7 @@ class ManualTestCasePipeline:
                 ["No explicit acceptance criteria were found in the Trello card."],
             )
         approved_cases = self.store.approved_cases_for_ticket(ticket_id)
-        covered = _covered_criteria(criteria, approved_cases)
+        covered = cases_by_criterion(criteria, approved_cases)
         target_criteria = {
             criterion_id: text
             for criterion_id, text in criteria.items()
@@ -281,11 +317,6 @@ class ManualTestCasePipeline:
         }
         if not target_criteria:
             return CaseGenerationResult([], [], "already_covered", [])
-        if not self.hybrid_enabled:
-            raise ValueError("Manual test case generation requires RAG_HYBRID_ENABLED and TEI_URL.")
-        self.drain_pending_indexes()
-        if self.store.unindexed_approved_count():
-            raise ValueError("Approved test cases are not fully indexed; retry indexing before generating cases.")
         query = "\n".join(
             [card.name, *(f"{criterion_id}: {text}" for criterion_id, text in target_criteria.items())]
         )
@@ -346,18 +377,6 @@ class ManualTestCasePipeline:
                 type(exc).__name__,
             )
 
-    def drain_pending_indexes(self) -> None:
-        """Index all approved cases before generating another ticket's cases."""
-        while True:
-            job = self.store.claim_index_job()
-            if job is None:
-                return
-            self._index_case(job)
-            case = self.store.get_case(job["case_id"])
-            if case is None or case["index_state"] != "indexed":
-                raise ValueError("An approved test case could not be indexed before retrieval.")
-
-
 def manual_case_chunk(job: dict[str, Any]) -> Chunk:
     case = ManualTestCase.model_validate(job["case"])
     text = "\n".join([
@@ -385,22 +404,6 @@ def manual_case_chunk(job: dict[str, Any]) -> Chunk:
     )
 
 
-def _parse_acceptance_criteria(description: str) -> dict[str, str]:
-    criteria: dict[str, str] = {}
-    for line in description.splitlines():
-        line = re.sub(r"^\s*(?:[-*]\s*)?(?:\[[ xX]\]\s*)?", "", line)
-        for part in line.split("|"):
-            match = CRITERION_PATTERN.fullmatch(part.strip())
-            if match is None:
-                continue
-            criterion_id, text = match.groups()
-            text = " ".join(text.split())
-            if criterion_id in criteria and criteria[criterion_id] != text:
-                raise ValueError(f"Trello card contains conflicting text for {criterion_id}.")
-            criteria[criterion_id] = text
-    return criteria
-
-
 def _referenced_spec_sections(description: str) -> set[str]:
     return set(SPEC_REFERENCE_PATTERN.findall(description))
 
@@ -415,39 +418,10 @@ def _section_is_referenced(section: str | None, references: set[str]) -> bool:
 def _ticket_context(description: str) -> str:
     lines = []
     for line in description.splitlines():
-        cleaned = re.sub(r"^\s*(?:[-*]\s*)?(?:\[[ xX]\]\s*)?", "", line)
-        if any(CRITERION_PATTERN.fullmatch(part.strip()) for part in cleaned.split("|")):
+        if any(CRITERION_PATTERN.fullmatch(part) for part in criterion_parts(line)):
             continue
         lines.append(line)
     return "\n".join(lines).strip()
-
-
-def _normalized_text(value: str) -> str:
-    return " ".join(value.split()).casefold()
-
-
-def _covered_criteria(
-    criteria: dict[str, str],
-    approved_cases: list[dict[str, Any]],
-) -> set[str]:
-    normalized = {
-        criterion_id: _normalized_text(text)
-        for criterion_id, text in criteria.items()
-    }
-    covered: set[str] = set()
-    for item in approved_cases:
-        case = item["case"]
-        criterion_id = case.get("criterion_id")
-        if criterion_id in criteria:
-            covered.add(criterion_id)
-            continue
-        case_criterion = _normalized_text(case.get("criterion", ""))
-        covered.update(
-            candidate_id
-            for candidate_id, criterion_text in normalized.items()
-            if case_criterion == criterion_text
-        )
-    return covered
 
 
 def _approved_case_payload(item: dict[str, Any]) -> dict[str, Any]:
@@ -463,7 +437,7 @@ def _approved_case_payload(item: dict[str, Any]) -> dict[str, Any]:
 
 def _source_line(value: str) -> str:
     value = re.sub(r"^\s*(?:[-*]\s*)?", "", value)
-    return _normalized_text(value.strip().strip("`\"'"))
+    return normalized_text(value.strip().strip("`\"'"))
 
 
 def _validate_generated_cases(
@@ -491,14 +465,14 @@ def _validate_generated_cases(
         canonical_text = target_criteria.get(criterion_id or "")
         if canonical_text is None:
             reason = f"criterion ID {criterion_id or '(missing)'} is not an uncovered ticket AC"
-        elif _normalized_text(case.criterion) != _normalized_text(canonical_text):
+        elif normalized_text(case.criterion) != normalized_text(canonical_text):
             reason = f"criterion text does not match {criterion_id}"
         else:
             basis_lines = [_source_line(line) for line in case.basis.splitlines() if line.strip()]
-            if _normalized_text(canonical_text) not in basis_lines:
+            if normalized_text(canonical_text) not in basis_lines:
                 reason = f"basis does not quote the canonical text of {criterion_id}"
             elif any(
-                line != _normalized_text(canonical_text) and line not in specification_lines
+                line != normalized_text(canonical_text) and line not in specification_lines
                 for line in basis_lines
             ):
                 reason = "basis includes text outside the ticket and referenced specification"
@@ -547,11 +521,6 @@ def _passage_payload(chunk: Chunk) -> dict[str, Any]:
         "criterion_id": chunk.criterion_id,
         "text": chunk.text,
     }
-
-
-def _ticket_id(title: str) -> str:
-    match = re.search(r"\b([A-Z][A-Z0-9]+-\d+)\b", title.upper())
-    return match.group(1) if match else title.strip()[:200] or "unknown"
 
 
 class TrelloTestCaseWorker:

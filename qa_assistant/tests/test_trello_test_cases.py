@@ -116,7 +116,6 @@ def make_pipeline(
         index,
         in_progress="In Progress",
         lock_path=tmp_path / "test-cases.lock",
-        hybrid_enabled=True,
     )
     return pipeline, store, retriever, index
 
@@ -185,6 +184,17 @@ def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp
     assert len(board.comments) == 1
     assert "1 manual test case" in board.comments[0][1]
     assert board.card(card.id).desc == card.desc
+    # Drafts are not approval.
+    assert TEST_CASES_GENERATED_LABEL not in board.card(card.id).labels
+
+    pool_version, _ = store.approved_snapshot()
+    store.record_duplicate_review(
+        drafts[0]["case_id"], "qa", drafts[0]["revision"], pool_version, []
+    )
+    store.approve(drafts[0]["case_id"], "qa", drafts[0]["revision"], pool_version)
+    while pipeline.run_once():
+        pass
+
     assert TEST_CASES_GENERATED_LABEL in board.card(card.id).labels
 
 

@@ -44,6 +44,7 @@ def setup_api(tmp_path):
     app = FastAPI()
     app.include_router(route.router)
     app.dependency_overrides[route.get_current_user] = lambda: "qa"
+    app.dependency_overrides[route.get_approvers] = lambda: {"qa"}
     app.dependency_overrides[route.get_case_store] = lambda: store
     app.dependency_overrides[route.get_pipeline] = lambda: FakePipeline(store)
     return TestClient(app), store
@@ -105,3 +106,21 @@ def test_approval_route_does_not_require_a_duplicate_check(tmp_path):
 
     assert response.status_code == 200
     assert response.json()["status"] == "approved"
+
+
+def test_only_an_approver_may_approve_or_link_a_case(tmp_path):
+    client, store = setup_api(tmp_path)
+    client.app.dependency_overrides[route.get_approvers] = lambda: {"lead"}
+    draft = add_draft(store, "action-1", "card-1", "TX-107", "New case")
+
+    approved = client.post(
+        f"/test-cases/{draft['case_id']}/approve", json={"revision": draft["revision"]}
+    )
+    linked = client.post(
+        f"/test-cases/{draft['case_id']}/link-duplicate",
+        json={"revision": draft["revision"], "reviewed_pool_version": "v",
+              "target_case_id": "other"},
+    )
+
+    assert (approved.status_code, linked.status_code) == (403, 403)
+    assert store.get_case(draft["case_id"])["status"] == "draft"

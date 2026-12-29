@@ -1,4 +1,4 @@
-"""Model adapters for the Trello trigger: code review, scenarios and test code."""
+"""Model adapters for the Trello trigger: manual test cases and test code."""
 
 import json
 import math
@@ -16,20 +16,14 @@ from openai import RateLimitError
 from pydantic import BaseModel
 
 from backend.api.assistant_api.core.schemas import (
-    CodeReview,
     DuplicateCaseMatches,
     GeneratedCriterionTests,
-    GeneratedTests,
     ManualTestCaseSet,
-    ScenarioSet,
 )
 from backend.api.assistant_api.prompts.prompts import (
-    code_review_prompt,
     duplicate_case_prompt,
     manual_test_case_prompt,
-    scenario_prompt,
     ticket_test_code_prompt,
-    test_code_prompt,
 )
 from backend.api.assistant_api.store.documents import refuse_held_out
 
@@ -107,22 +101,6 @@ class _StructuredStep:
         raise AssertionError("unreachable")
 
 
-class LLMCodeReviewer:
-    def __init__(self, model: BaseChatModel) -> None:
-        self._step = _StructuredStep(model, code_review_prompt, CodeReview)
-
-    def review(self, data: dict) -> CodeReview:
-        return self._step.run(data)
-
-
-class LLMScenarioWriter:
-    def __init__(self, model: BaseChatModel) -> None:
-        self._step = _StructuredStep(model, scenario_prompt, ScenarioSet)
-
-    def write(self, data: dict) -> ScenarioSet:
-        return self._step.run(data)
-
-
 class LLMManualTestCaseWriter:
     def __init__(self, model: BaseChatModel) -> None:
         self._step = _StructuredStep(model, manual_test_case_prompt, ManualTestCaseSet)
@@ -136,14 +114,6 @@ class LLMTestCaseDuplicateFinder:
         self._step = _StructuredStep(model, duplicate_case_prompt, DuplicateCaseMatches)
 
     def find(self, data: dict) -> DuplicateCaseMatches:
-        return self._step.run(data)
-
-
-class LLMTestWriter:
-    def __init__(self, model: BaseChatModel) -> None:
-        self._step = _StructuredStep(model, test_code_prompt, GeneratedTests)
-
-    def write(self, data: dict) -> GeneratedTests:
         return self._step.run(data)
 
 

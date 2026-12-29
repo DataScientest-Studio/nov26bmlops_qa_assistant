@@ -2,15 +2,17 @@
 
 import ast
 import builtins
+import fcntl
 import hashlib
 import json
 import logging
 import re
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Protocol
+from pathlib import Path
+from typing import Any, Protocol
 
 from backend.adapters.github.pulls import (
     GitHubError,
@@ -19,45 +21,51 @@ from backend.adapters.github.pulls import (
     parse_pull_url,
 )
 from backend.adapters.trello.models import Board, BoardEvent, Card, TrelloError
-from backend.api.assistant_api.core.schemas import GeneratedCriterionTests
+from backend.api.assistant_api.core.schemas import GeneratedCriterionTest, GeneratedCriterionTests
 from backend.api.assistant_api.rag.models import ChunkKind, Retriever
 from backend.api.assistant_api.store.documents import refuse_held_out
 from backend.api.assistant_api.store.trello import TrelloActionStore
-from backend.api.assistant_api.workflow.trello import (
+from backend.api.assistant_api.workflow.acceptance import (
+    cases_by_criterion,
+    parse_criteria,
+    ticket_id_of,
+)
+from backend.api.assistant_api.workflow.generation_support import (
     DIFF_LIMIT,
-    FORBIDDEN_NAMES,
     MESSAGE_LIMIT,
     SOURCE_FILE_LIMIT,
     SOURCE_FILES,
     SOURCE_TOTAL_LIMIT,
     TESTS_GENERATED,
     TESTS_GENERATING,
-    TICKET_ID,
     WorkflowError,
     _bound_names,
     _is_test_path,
-    _names,
     excerpt,
     pull_payload,
     redact,
     source_paths,
+    unsafe_use,
 )
 
 logger = logging.getLogger("qa_assistant.trello")
 
-REQUIRED_LABELS = ("TC_Gen_Completed", "Refinement_Completed")
+REFINEMENT_LABEL = "Refinement_Completed"
 TEST_GEN_ERROR = "Test_Gen_Error"
 CRITERION = re.compile(
     r"(?m)^\s*(?:[-*+]\s*)?(?:\[[ xX]\]\s*)?(AC-\d+-\d+)\s*:\s*(\S.*?)\s*$"
 )
 RETRIEVAL_K = 3
-RETRIEVAL_PASSAGE_LIMIT = 1800
+RETRIEVAL_PASSAGE_LIMIT = 3000
 RETRIEVAL_TOTAL_LIMIT = 6500
 RETRIEVAL_KINDS = (ChunkKind.TEST, ChunkKind.FIXTURE, ChunkKind.HELPER)
 # The JSON payload is capped in ASCII bytes, leaving room for the system prompt,
 # response schema, provider framing and the separately capped model output.
-REQUEST_PAYLOAD_BYTES = 2600
+REQUEST_PAYLOAD_BYTES = 12000
 MIN_CONTEXT_BYTES = 600
+# Share of the request kept for the diff, existing tests and fixtures, so that the
+# specification and the code under test cannot take everything.
+SUPPORTING_SHARE = 0.25
 
 
 class MissingGeneratedNames(WorkflowError):
@@ -123,6 +131,8 @@ def _relevant_patch(patch: str, hints: str) -> str:
 
 
 def _relevant_excerpt(source: str, limit: int, hints: str) -> str:
+    if len(source) <= limit:
+        return source
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -175,6 +185,8 @@ def _request_for_criterion(
     conftest: str,
     previous: GeneratedCriterionTests,
     repair: dict | None = None,
+    approved: Sequence[Mapping[str, Any]] = (),
+    limit_bytes: int = REQUEST_PAYLOAD_BYTES,
 ) -> dict:
     description = "\n".join(
         line for line in card.desc.splitlines()
@@ -196,6 +208,16 @@ def _request_for_criterion(
     request = {
         "card": {"title": card.name, "description": description},
         "acceptance_criteria": [criterion],
+        "approved_test_cases": [
+            {
+                "case_id": item["case_id"],
+                **{
+                    key: item["case"][key]
+                    for key in ("title", "level", "preconditions", "steps", "expected")
+                },
+            }
+            for item in approved
+        ],
         "specification": [],
         "pull_request": pull_context,
         "source_files_at_pull_head": [],
@@ -218,24 +240,28 @@ def _request_for_criterion(
     }
     if repair is not None:
         request.update(repair)
-    if _payload_size(request) > REQUEST_PAYLOAD_BYTES - MIN_CONTEXT_BYTES:
+    if _payload_size(request) > limit_bytes - MIN_CONTEXT_BYTES:
         raise TestRequestBudgetExceeded(
             "The ticket, previously generated tests, or repair details are too large for the "
             "test-generation request budget; reduce the ticket size or use a higher-capacity workflow."
         )
 
     groups = [
+        (request["specification"], specification, "text"),
         (request["source_files_at_pull_head"], sources, "content"),
         (request["pull_request"]["files"], changed_files, "patch"),
         (request["retrieved_existing_tests"], retrieved["tests"], "text"),
         (request["retrieved_current_source"], retrieved["source"], "text"),
-        (request["specification"], specification, "text"),
     ]
+    primary = sum(1 for _, candidates, _ in groups[:2] if candidates)
     groups = [group for group in groups if group[1]]
     for index, (destination, candidates, field) in enumerate(groups):
-        remaining_groups = len(groups) - index + bool(conftest)
-        quota = (REQUEST_PAYLOAD_BYTES - _payload_size(request)) // remaining_groups
-        limit = _payload_size(request) + quota
+        free = limit_bytes - _payload_size(request)
+        if index < primary:
+            share = (free - int(limit_bytes * SUPPORTING_SHARE)) // (primary - index)
+        else:
+            share = free // (len(groups) - index + bool(conftest))
+        limit = _payload_size(request) + max(share, 0)
         for candidate in candidates:
             item = {key: value for key, value in candidate.items() if value is not None}
             item[field] = ""
@@ -262,16 +288,20 @@ def _request_for_criterion(
                 item["shortened"] = False
                 if _payload_size(request) > limit:
                     item["shortened"] = True
-    _fit_context_text(request, request, "conftest", conftest, REQUEST_PAYLOAD_BYTES)
+    _fit_context_text(request, request, "conftest", conftest, limit_bytes)
     if request["conftest"] == conftest:
         request["conftest_shortened"] = False
-        if _payload_size(request) > REQUEST_PAYLOAD_BYTES:
+        if _payload_size(request) > limit_bytes:
             request["conftest_shortened"] = True
     return request
 
 
 class TicketTestWriter(Protocol):
     def write(self, data: dict) -> GeneratedCriterionTests: ...
+
+
+class ApprovedCases(Protocol):
+    def approved_cases_for_ticket(self, ticket_id: str) -> list[dict[str, Any]]: ...
 
 
 class TrelloTestGeneration:
@@ -283,10 +313,13 @@ class TrelloTestGeneration:
         test_writer: TicketTestWriter,
         actions: TrelloActionStore,
         retriever: Retriever,
+        cases: ApprovedCases,
         in_progress: str = "In Progress",
         ready_for_test: str = "Ready for test",
         test_dir: str = "tests",
         secrets: Sequence[str] = (),
+        request_bytes: int = REQUEST_PAYLOAD_BYTES,
+        lock_path: Path | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._board = board
@@ -294,10 +327,13 @@ class TrelloTestGeneration:
         self._tests = test_writer
         self._actions = actions
         self._retriever = retriever
+        self._cases = cases
         self._in_progress = in_progress
         self._ready = ready_for_test
         self._test_dir = test_dir.strip("/") or "tests"
         self._secrets = tuple(secrets)
+        self._request_bytes = request_bytes
+        self.lock_path = lock_path
         self._clock = clock
         self._lock = threading.Lock()
 
@@ -308,50 +344,40 @@ class TrelloTestGeneration:
             and event.list_after == self._ready
         )
 
-    def eligible(self, event: BoardEvent, card: Card) -> bool:
-        return is_test_generation_eligible(
-            event,
-            card,
-            in_progress=self._in_progress,
-            ready_for_test=self._ready,
-        )
+    def enqueue(self, event: BoardEvent) -> str:
+        added = self._actions.enqueue(event.action_id, event.card_id, event.kind, self._clock())
+        return "queued" if added else "duplicate"
 
-    def handle(self, event: BoardEvent, card: Card | None = None) -> str:
+    def run_pending(self) -> None:
+        """Handle every stored job, including one a restart interrupted."""
+        for action_id, card_id in self._actions.unfinished():
+            self._process(action_id, card_id)
+
+    def handle(self, event: BoardEvent) -> str:
+        """Queue the event and handle it at once."""
         if not self.relevant(event):
             return "ignored"
-        card = card or self._board.card(event.card_id)
-        if not self.eligible(event, card):
-            return "ignored"
-        if not self._actions.claim(event.action_id, event.card_id, event.kind, self._clock()):
-            logger.info(
-                "Trello test-generation duplicate action_id=%s card_id=%s",
-                event.action_id,
-                event.card_id,
-            )
+        if self.enqueue(event) == "duplicate":
             return "duplicate"
-        logger.info(
-            "Trello test generation started action_id=%s card_id=%s",
-            event.action_id,
-            event.card_id,
-        )
+        return self._process(event.action_id, event.card_id)
+
+    def _process(self, action_id: str, card_id: str) -> str:
         with self._lock:
+            self._actions.start(action_id)
+            logger.info("Trello test generation started action_id=%s card_id=%s",
+                        action_id, card_id)
             try:
-                if TESTS_GENERATING in card.labels:
-                    outcome = "already_running"
-                else:
-                    outcome = self._generate(card)
-                self._actions.finish(event.action_id, "done", outcome)
+                outcome = self._generate(self._board.card(card_id))
+                self._actions.finish(action_id, "done", outcome)
                 logger.info(
                     "Trello test generation completed action_id=%s card_id=%s outcome=%s",
-                    event.action_id,
-                    event.card_id,
-                    outcome,
+                    action_id, card_id, outcome,
                 )
                 return outcome
             except Exception as exc:
                 message = redact(self._explain(exc), self._secrets)[:MESSAGE_LIMIT]
                 logger.error("Trello test generation failed: %s", message)
-                self._fail(event, message)
+                self._fail(action_id, card_id, message)
                 return "failed"
 
     @staticmethod
@@ -361,7 +387,7 @@ class TrelloTestGeneration:
         if type(exc).__name__ == "StructuredOutputValidationError":
             return (
                 "The model answered twice in a format that could not be read. "
-                "Move the card to Ready for test again to retry."
+                "Move the card back to In Progress and to Ready for test again to retry."
             )
         if type(exc).__name__ in ("TestGenerationFormatError", "TestGenerationRateLimitError"):
             return str(exc)
@@ -372,31 +398,18 @@ class TrelloTestGeneration:
             )
         return f"{type(exc).__name__} while generating tests"
 
-    def _fail(self, event: BoardEvent, message: str) -> None:
+    def _fail(self, action_id: str, card_id: str, message: str) -> None:
         try:
-            self._board.update_labels(
-                event.card_id, add=(TEST_GEN_ERROR,), remove=(TESTS_GENERATING,)
-            )
+            self._board.update_labels(card_id, add=(TEST_GEN_ERROR,), remove=(TESTS_GENERATING,))
             self._board.add_comment(
-                event.card_id,
+                card_id,
                 f"The assistant could not finish generating tests: {message}\n\n"
-                f"Fix the cause, then move the card to {self._ready} again to retry.",
+                f"Fix the cause, then move the card back to {self._in_progress} and to "
+                f"{self._ready} again to retry.",
             )
         except Exception as exc:
             logger.error("Could not report the test-generation failure: %s", type(exc).__name__)
-        self._actions.finish(event.action_id, "failed", message)
-
-    @staticmethod
-    def _criteria(description: str) -> list[dict[str, str]]:
-        criteria: dict[str, str] = {}
-        for criterion_id, text in CRITERION.findall(description):
-            normalized = text.strip()
-            if criterion_id in criteria and criteria[criterion_id] != normalized:
-                raise WorkflowError(f"The ticket repeats {criterion_id} with different text")
-            criteria[criterion_id] = normalized
-        if not criteria:
-            raise WorkflowError("The ticket description has no readable acceptance criteria")
-        return [{"criterion_id": key, "text": value} for key, value in criteria.items()]
+        self._actions.finish(action_id, "failed", message)
 
     def _retrieve(
         self, queries: Sequence[str], kinds: Sequence[ChunkKind]
@@ -464,11 +477,15 @@ class TrelloTestGeneration:
             "tests": self._retrieve(queries, RETRIEVAL_KINDS),
         }
 
-    def _pull_for(self, card: Card) -> PullRequest:
-        urls = [item.url for item in card.attachments if parse_pull_url(item.url)]
-        if len(urls) != 1:
-            raise WorkflowError("Exactly one valid GitHub pull request must be attached")
-        return self._pulls.get(urls[0])
+    @staticmethod
+    def _criteria(description: str) -> list[dict[str, str]]:
+        try:
+            criteria = parse_criteria(description)
+        except ValueError as exc:
+            raise WorkflowError(str(exc)) from exc
+        if not criteria:
+            raise WorkflowError("The ticket has no AC-<ticket>-<number> acceptance criteria")
+        return [{"criterion_id": key, "text": value} for key, value in criteria.items()]
 
     def _source_files(
         self, pull: PullRequest, passages: Sequence[dict], hints: str
@@ -497,11 +514,34 @@ class TrelloTestGeneration:
             )
         return files
 
+    def _not_generated(self, card: Card, reason: str) -> str:
+        self._board.add_comment(card.id, f"QA Assistant: no tests were generated. {reason}")
+        return "not_ready"
+
     def _generate(self, card: Card) -> str:
+        if card.list_name != self._ready:
+            return "ignored"
+        if REFINEMENT_LABEL not in card.labels:
+            return self._not_generated(card, f"The card has no {REFINEMENT_LABEL} label.")
+        urls = [item.url for item in card.attachments if parse_pull_url(item.url)]
+        if len(urls) != 1:
+            return self._not_generated(card, "Attach exactly one GitHub pull request to the card.")
+        criteria = self._criteria(card.desc)
+        ticket_id = ticket_id_of(card.name)
+        approved = cases_by_criterion(
+            {item["criterion_id"]: item["text"] for item in criteria},
+            self._cases.approved_cases_for_ticket(ticket_id),
+        )
+        if not approved:
+            return self._not_generated(
+                card,
+                "No acceptance criterion has an approved test case. Approve the cases in the "
+                "Test Cases page, then move the card back and forth again.",
+            )
         self._board.update_labels(
             card.id, add=(TESTS_GENERATING,), remove=(TESTS_GENERATED, TEST_GEN_ERROR)
         )
-        pull = self._pull_for(card)
+        pull = self._pulls.get(urls[0])
         if pull.head_repo != pull.base_repo:
             raise WorkflowError(
                 "Fork pull requests are not supported for generated test publishing"
@@ -510,46 +550,23 @@ class TrelloTestGeneration:
             raise WorkflowError(
                 "GITHUB_TOKEN is not set, so the generated tests cannot be published"
             )
-        criteria = self._criteria(card.desc)
         refuse_held_out("trello", card.name + "\n" + card.desc)
         conftest = self._pulls.read_file(pull, f"{self._test_dir}/conftest.py") or ""
-        generated = GeneratedCriterionTests(imports=[], tests=[], left_out=[])
+        generated = GeneratedCriterionTests(imports=[], tests=[], left_out=[
+            {"criterion_id": item["criterion_id"], "reason": "It has no approved test case."}
+            for item in criteria if item["criterion_id"] not in approved
+        ])
         for criterion in criteria:
-            batch = [criterion]
-            specification = self._specification(batch)
-            retrieved = self._retrieval_context(batch, pull)
-            sources = self._source_files(pull, specification, criterion["text"])
-            request = _request_for_criterion(
-                card, criterion, pull, specification, sources, retrieved, conftest, generated
-            )
-            result = self._tests.write(request)
-            try:
-                validate_criterion_tests(result, batch, require_tests=False)
-            except (MissingGeneratedNames, InvalidGeneratedTestShape) as exc:
-                if isinstance(exc, MissingGeneratedNames) and exc.names == {"pytest"}:
-                    result = result.model_copy(
-                        update={"imports": [*result.imports, "import pytest"]}
-                    )
-                else:
-                    feedback = {"problems_to_fix": [str(exc)]}
-                    try:
-                        repair_request = _request_for_criterion(
-                            card, criterion, pull, specification, sources, retrieved, conftest,
-                            generated, repair={**feedback, "previous_answer": result.model_dump()},
-                        )
-                    except TestRequestBudgetExceeded:
-                        logger.info("Regenerating tests without oversized previous answer")
-                        repair_request = _request_for_criterion(
-                            card, criterion, pull, specification, sources, retrieved, conftest,
-                            generated, repair=feedback,
-                        )
-                    result = self._tests.write(repair_request)
-                validate_criterion_tests(result, batch, require_tests=False)
+            criterion_id = criterion["criterion_id"]
+            if criterion_id not in approved:
+                continue
+            result = self._write_for(card, criterion, pull, conftest, generated,
+                                     approved[criterion_id])
             generated.imports.extend(result.imports)
             generated.tests.extend(result.tests)
             generated.left_out.extend(result.left_out)
         accepted, imports, omitted = validate_criterion_tests(
-            generated, criteria, require_tests=False
+            generated, criteria, require_tests=False, case_ids=_case_ids(approved)
         )
         if not accepted:
             details = "; ".join(
@@ -559,29 +576,86 @@ class TrelloTestGeneration:
                 "The model did not generate any tests for the ticket criteria"
                 + (f": {details}" if details else "")
             )
-        ticket = TICKET_ID.search(card.name) or TICKET_ID.search(card.desc)
-        ticket_id = ticket.group(0) if ticket else card.short_link or card.id
+        return self._publish(card, pull, ticket_id, criteria, approved, accepted, imports, omitted)
+
+    def _write_for(
+        self,
+        card: Card,
+        criterion: dict[str, str],
+        pull: PullRequest,
+        conftest: str,
+        generated: GeneratedCriterionTests,
+        cases: Sequence[Mapping[str, Any]],
+    ) -> GeneratedCriterionTests:
+        batch = [criterion]
+        specification = self._specification(batch)
+        retrieved = self._retrieval_context(batch, pull)
+        sources = self._source_files(pull, specification, criterion["text"])
+
+        def request(previous: GeneratedCriterionTests, repair: dict | None = None) -> dict:
+            return _request_for_criterion(
+                card, criterion, pull, specification, sources, retrieved, conftest, previous,
+                repair=repair, approved=cases, limit_bytes=self._request_bytes,
+            )
+
+        case_ids = {criterion["criterion_id"]: {item["case_id"] for item in cases}}
+        result = self._tests.write(request(generated))
+        try:
+            validate_criterion_tests(result, batch, require_tests=False, case_ids=case_ids)
+        except (MissingGeneratedNames, InvalidGeneratedTestShape) as exc:
+            if isinstance(exc, MissingGeneratedNames) and exc.names == {"pytest"}:
+                result = result.model_copy(update={"imports": [*result.imports, "import pytest"]})
+            else:
+                feedback = {"problems_to_fix": [str(exc)]}
+                try:
+                    repair_request = request(
+                        generated, {**feedback, "previous_answer": result.model_dump()}
+                    )
+                except TestRequestBudgetExceeded:
+                    logger.info("Regenerating tests without oversized previous answer")
+                    repair_request = request(generated, feedback)
+                result = self._tests.write(repair_request)
+            validate_criterion_tests(result, batch, require_tests=False, case_ids=case_ids)
+        return result
+
+    def _publish(
+        self,
+        card: Card,
+        pull: PullRequest,
+        ticket_id: str,
+        criteria: Sequence[dict[str, str]],
+        approved: Mapping[str, Sequence[Mapping[str, Any]]],
+        accepted: Sequence[GeneratedCriterionTest],
+        imports: Sequence[str],
+        omitted: Sequence[dict[str, str]],
+    ) -> str:
         safe_ticket = re.sub(r"[^a-zA-Z0-9_-]", "_", ticket_id).lower()
-        file_ticket = safe_ticket.replace("-", "_")
-        path = f"{self._test_dir}/test_{file_ticket}_acceptance_criteria.py"
+        stem = f"{self._test_dir}/test_{safe_ticket.replace('-', '_')}_acceptance_criteria"
+        path = f"{stem}.py"
+        if self._pulls.read_file(pull, path) is not None:
+            # Tests merged earlier may carry a reviewer's edits; never write over them.
+            path = f"{stem}_{pull.head_sha[:7]}.py"
         content = render_criterion_tests(ticket_id, pull, accepted, imports)
-        branch = f"qa-assistant/{safe_ticket}-tests"
-        body = generated_test_pr_body(ticket_id, card, pull, criteria, accepted, omitted)
+        uncovered = _cases_without_test(approved, accepted)
         url = self._pulls.publish(
             pull,
-            branch=branch,
+            branch=f"qa-assistant/{safe_ticket}-tests-{pull.head_sha[:7]}",
             files={path: content},
             title=f"test: add generated tests for {ticket_id}",
-            body=body,
+            body=generated_test_pr_body(
+                ticket_id, card, pull, criteria, accepted, omitted, uncovered
+            ),
         )
         omitted_text = "".join(
-            f"\n- {item['criterion_id']} was left out: {item['reason']}"
-            for item in omitted
+            f"\n- {item['criterion_id']} was left out: {item['reason']}" for item in omitted
         )
+        if uncovered:
+            omitted_text += f"\n- Approved cases without a test: {', '.join(uncovered)}"
         self._board.add_comment(
             card.id,
             f"Generated pytest tests for {len(accepted)} test group(s): {url}\n"
-            "The assistant did not run them; CI will run the checks on that pull request."
+            "The assistant did not run them; CI will run the checks on that pull request. "
+            "Review and merge it before the card moves to Done."
             f"{omitted_text}",
         )
         self._board.update_labels(
@@ -590,10 +664,24 @@ class TrelloTestGeneration:
         return "tests_ready"
 
 
+def _case_ids(approved: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, set[str]]:
+    return {key: {item["case_id"] for item in cases} for key, cases in approved.items()}
+
+
+def _cases_without_test(
+    approved: Mapping[str, Sequence[Mapping[str, Any]]],
+    tests: Sequence[GeneratedCriterionTest],
+) -> list[str]:
+    tested = {item.case_id for item in tests}
+    wanted = {item["case_id"] for cases in approved.values() for item in cases}
+    return sorted(wanted - tested)
+
+
 def validate_criterion_tests(
     generated: GeneratedCriterionTests, criteria: Sequence[dict[str, str]],
     *, require_tests: bool = True,
-) -> tuple[list[tuple[str, str]], list[str], list[dict[str, str]]]:
+    case_ids: Mapping[str, set[str]] | None = None,
+) -> tuple[list[GeneratedCriterionTest], list[str], list[dict[str, str]]]:
     criterion_ids = {item["criterion_id"] for item in criteria}
     imports: list[str] = []
     for line in generated.imports:
@@ -605,11 +693,11 @@ def validate_criterion_tests(
             isinstance(node, ast.Import | ast.ImportFrom) for node in tree.body
         ):
             raise WorkflowError("The generated imports contain something other than imports")
-        if bad := _names(tree) & FORBIDDEN_NAMES:
-            raise WorkflowError(f"A generated import uses {sorted(bad)[0]!r}, which is not allowed")
+        if bad := unsafe_use(tree):
+            raise WorkflowError(f"A generated import uses {bad!r}, which is not allowed")
         imports.append(line.strip())
 
-    tests: list[tuple[str, str]] = []
+    tests: list[GeneratedCriterionTest] = []
     trees = []
     function_names: set[str] = set()
     function_bodies: set[str] = set()
@@ -619,6 +707,16 @@ def validate_criterion_tests(
                 f"The model generated a test for criterion {item.criterion_id}, "
                 "which is not on the ticket"
             )
+        if case_ids is not None:
+            if item.case_id and item.case_id not in case_ids.get(item.criterion_id, set()):
+                raise WorkflowError(
+                    f"A generated test names case {item.case_id}, which is not an approved "
+                    f"case of {item.criterion_id}"
+                )
+            if not item.case_id and not item.extra_reason.strip():
+                raise WorkflowError(
+                    f"A test for {item.criterion_id} follows no approved case and gives no reason"
+                )
         try:
             tree = ast.parse(item.code)
         except SyntaxError as exc:
@@ -641,10 +739,8 @@ def validate_criterion_tests(
             raise InvalidGeneratedTestShape(
                 f"The generated code for {item.criterion_id} must contain only top-level test functions"
             )
-        if bad := _names(tree) & FORBIDDEN_NAMES:
-            raise WorkflowError(
-                f"A generated test uses {sorted(bad)[0]!r}, which is not allowed"
-            )
+        if bad := unsafe_use(tree):
+            raise WorkflowError(f"A generated test uses {bad!r}, which is not allowed")
         duplicate_names = function_names & {node.name for node in test_functions}
         if duplicate_names:
             raise WorkflowError(
@@ -668,7 +764,7 @@ def validate_criterion_tests(
             function_bodies.add(signature_and_body)
         function_names.update(node.name for node in test_functions)
         trees.append(tree)
-        tests.append((item.criterion_id, item.code.strip()))
+        tests.append(item.model_copy(update={"code": item.code.strip()}))
     if not tests and require_tests:
         raise WorkflowError("The model did not generate any tests for the ticket criteria")
 
@@ -695,7 +791,7 @@ def validate_criterion_tests(
                 f"The model omitted criterion {item.criterion_id}, which is not on the ticket"
             )
         omitted.append({"criterion_id": item.criterion_id, "reason": item.reason.strip()})
-    generated_ids = {criterion_id for criterion_id, _ in tests}
+    generated_ids = {item.criterion_id for item in tests}
     omitted_ids = [item["criterion_id"] for item in omitted]
     if len(omitted_ids) != len(set(omitted_ids)):
         raise WorkflowError("The model reported the same omitted criterion more than once")
@@ -710,41 +806,31 @@ def validate_criterion_tests(
     return tests, imports, omitted
 
 
-def is_test_generation_eligible(
-    event: BoardEvent,
-    card: Card,
-    *,
-    in_progress: str = "In Progress",
-    ready_for_test: str = "Ready for test",
-) -> bool:
-    pull_urls = [item.url for item in card.attachments if parse_pull_url(item.url)]
-    return (
-        event.kind == "card_moved"
-        and event.list_before == in_progress
-        and event.list_after == ready_for_test
-        and card.list_name == ready_for_test
-        and all(label in card.labels for label in REQUIRED_LABELS)
-        and len(pull_urls) == 1
-    )
-
-
 def render_criterion_tests(
     ticket_id: str,
     pull: PullRequest,
-    tests: Sequence[tuple[str, str]],
+    tests: Sequence[GeneratedCriterionTest],
     imports: Sequence[str],
 ) -> str:
     version = hashlib.sha256(f"{pull.head_sha}:{ticket_id}".encode()).hexdigest()[:12]
     lines = [
-        "# aigen: tests generated from ticket acceptance criteria",
+        "# aigen: tests generated from approved test cases",
         f"# source PR: {pull.url} at {pull.head_sha[:12]}",
-        f"# ticket: {ticket_id} report: {version}",
         "",
         *dict.fromkeys(imports),
         "",
     ]
-    for criterion_id, code in tests:
-        lines.extend(["", f"# aigen: criterion {criterion_id}", code, ""])
+    for item in tests:
+        lines.extend([
+            "",
+            "# aigen",
+            f"# ticket: {ticket_id} criterion: {item.criterion_id} "
+            f"case: {item.case_id or 'none'} report: {version}",
+        ])
+        if not item.case_id:
+            reason = " ".join(item.extra_reason.split())[:200]
+            lines.append(f"# extra test, check the expected result: {reason}")
+        lines.extend([item.code, ""])
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -753,10 +839,11 @@ def generated_test_pr_body(
     card: Card,
     pull: PullRequest,
     criteria: Sequence[dict[str, str]],
-    tests: Sequence[tuple[str, str]],
+    tests: Sequence[GeneratedCriterionTest],
     omitted: Sequence[dict[str, str]],
+    uncovered_cases: Sequence[str] = (),
 ) -> str:
-    covered = set(dict.fromkeys(criterion_id for criterion_id, _ in tests))
+    covered = {item.criterion_id for item in tests}
     sections = [
         f"Generated pytest tests for {ticket_id} from Trello ticket `{card.name}`.",
         "",
@@ -774,12 +861,14 @@ def generated_test_pr_body(
             [
                 "",
                 "## Criteria without tests",
-                *[
-                    f"- {item['criterion_id']}: {item['reason']}"
-                    for item in omitted
-                ],
+                *[f"- {item['criterion_id']}: {item['reason']}" for item in omitted],
             ]
         )
+    if uncovered_cases:
+        sections.extend(["", f"Approved cases without a test: {', '.join(uncovered_cases)}"])
+    extras = [item for item in tests if not item.case_id]
+    if extras:
+        sections.extend(["", f"{len(extras)} extra test(s) follow no approved case; check them."])
     sections.extend(
         [
             "",
@@ -789,3 +878,34 @@ def generated_test_pr_body(
         ]
     )
     return "\n".join(sections)
+
+
+class TrelloTestGenerationWorker:
+    def __init__(self, automation: TrelloTestGeneration):
+        self._automation = automation
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="test-generation", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+    def _run(self) -> None:
+        path = self._automation.lock_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as lock:
+            while not self._stop.is_set():
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    self._stop.wait(2)
+            while not self._stop.is_set():
+                try:
+                    self._automation.run_pending()
+                except Exception as exc:  # one bad job must not stop the worker
+                    logger.error("Test generation worker failed error_type=%s", type(exc).__name__)
+                self._stop.wait(2)

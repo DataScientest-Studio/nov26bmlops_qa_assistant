@@ -802,61 +802,48 @@ ticket-review flow remains controlled by `TRELLO_REVIEW_ENABLED`.
 
 ### PR-based pytest generation
 
-When a card moves from the configured `In Progress` list to `Ready for test`,
-the assistant generates pytest tests only if the current card has both
-`TC_Gen_Completed` and `Refinement_Completed` and exactly one valid GitHub pull
-request attachment. Missing labels, no valid PR, or multiple valid PRs cause the
-event to be ignored without a queue entry or card comment. If Trello cannot be
-read to check those prerequisites, the webhook responds with HTTP 503.
+When a card moves from the configured `In Progress` list to `Ready for test`, the
+assistant writes pytest tests from the ticket's **approved manual test cases**. The card
+needs `Refinement_Completed`, exactly one GitHub pull request attachment and at least one
+criterion with an approved case. When something is missing, the card gets a comment that
+says what; nothing is generated. No extra label is needed.
 
-This flow does not run the PR code-review or scenario-generation steps. The
-test writer receives the card's acceptance criteria, the attached PR's diff and
-Python source at its head commit, specification context, and RAG retrieval
-results for current TaxiFare source and existing tests/fixtures/helpers. The
-criteria are the only source of required behavior; implementation and retrieved
-tests are context, not new requirements. Before publishing, generated output is
-checked for ticket criterion IDs, Python syntax, missing names, and disallowed
-operations.
+The test writer receives the criterion, its approved cases, the attached pull request's
+diff and Python source at its head commit, specification context, and retrieved source and
+existing tests. The cases say what to check; the code shows how. A test may also check a
+risk in the diff that no case covers, only when its expected result comes from the ticket
+or specification. Every test is marked for traceability:
 
-For PR-based generation, each acceptance criterion is processed separately with
-criterion-specific retrieval. Each request includes abbreviated earlier generated
-tests to help avoid duplication. The serialized request payload is conservatively
-limited to 2,600 ASCII bytes, and the OpenAI-compatible test writer caps output at
-2,048 tokens. Context may therefore be shortened; if the ticket and previous test
-summaries leave too little room, generation fails rather than silently truncating
-criteria. These limits reduce request size but cannot guarantee a provider's token
-count or available per-minute quota. A provider JSON-format error or rate limit
-is retried once; persistent errors stop generation without publishing a PR.
-Combined results are checked for missing criteria, repeated function names and
-identical test bodies, though semantic duplicates may still require review.
-If the only unresolved name is `pytest`, its import is added and the result is
-validated again. For other unresolved names, the writer gets one budgeted
-correction attempt; an unresolved or invalid correction is not published.
-The same correction applies when generated test code includes non-test
-top-level statements. If the previous output exceeds the request budget, the
-writer receives the validation problem and regenerates without that output.
-Changed application Python files take priority over test and non-Python files.
-When possible, code excerpts and diff hunks are selected using criterion terms,
-and unused context quotas are reassigned to available context. Relevance is
-heuristic and excerpts can still omit important code. If all criteria are left
-out, the failure comment includes their reported reasons, subject to the
-comment length limit.
+```python
+# aigen
+# ticket: TX-107 criterion: AC-107-1 case: TC-03 report: <version>
+```
 
-The board needs the `Test_Gen_In_Progress`, `Test_Gen_Completed`, and
-`Test_Gen_Error` labels. The assistant adds `Test_Gen_In_Progress` while
-working, `Test_Gen_Completed` after publishing, and `Test_Gen_Error` on
-failure. A retry clears `Test_Gen_Error` without changing `Review_Error`.
-It creates or updates a
-`qa-assistant/<ticket>-tests` branch from the attached PR's head commit and
-opens a separate PR targeting that same head branch. This currently supports
-same-repository PRs only; fork PRs fail visibly. The assistant does not execute
-the generated tests; CI runs them. A reviewer must review and merge the test PR.
+An extra test has `case: none` and a comment with the reason. Criteria without an approved
+case, and approved cases that got no test, are listed in the pull request and on the card.
+A case counts for a criterion only while the criterion keeps the text it was approved for.
 
-Enable `RAG_ENABLED=true` and configure `GITHUB_TOKEN` with repository Contents
-and Pull requests read/write access. The assistant also requires the existing
-Trello and model settings described above. This flow does not require hybrid
-retrieval; the separate manual test-case workflow still requires
-`RAG_HYBRID_ENABLED=true` and `TEI_URL`.
+Each criterion is a separate model request, limited to `TEST_REQUEST_BYTES` bytes
+(default 12000) with 2,048 output tokens. Context is shortened to fit; the ticket criterion
+and its cases are never cut. A provider JSON error or rate limit is retried once.
+
+Generated code is checked for criterion and case ids, syntax, missing names, imports from
+an allowed list and calls that reach the environment, files, processes or the network. An
+unresolved name or stray top-level code gets one correction attempt. **This check is not a
+sandbox**: review the test pull request before merging it.
+
+The tests go to a `qa-assistant/<ticket>-tests-<commit>` branch and a separate pull request
+targeting the attached pull request's branch (same repository only, no forks). An open
+pull request for that branch is returned as it is, and a file changed on the branch is
+never written over. The assistant does not run the generated tests; CI runs them on that
+pull request. Review and merge it before the card moves to **Done**.
+
+The board needs the `Test_Gen_In_Progress`, `Test_Gen_Completed` and `Test_Gen_Error`
+labels. Jobs are stored in SQLite, so a restart continues them. To run one again, move the
+card back to **In Progress** and then to **Ready for test**.
+
+Set `RAG_ENABLED=true` and a `GITHUB_TOKEN` with Contents and Pull requests read and write
+access. Hybrid retrieval is not required.
 
 ### Manual test cases
 
@@ -868,7 +855,8 @@ sections referenced by that card to clarify them; specification-only requirement
 create standalone cases. Approved cases already associated with that ticket (including
 explicit ticket links) are used to identify covered criteria. Only uncovered criteria are
 sent for generation. If all criteria are covered, no draft is created, the card receives an
-explanatory comment, and `TC_Gen_Completed` is applied.
+explanatory comment. `TC_Gen_Completed` is added only when every criterion has an approved
+case; drafts alone do not set it.
 
 Generated cases must use an exact ticket criterion ID and text and cite the criterion in
 their basis. Invalid cases are excluded; valid cases are retained and Trello receives a
@@ -881,7 +869,9 @@ receives a short comment with the case count and an instruction to use the Strea
 **Test case review** page. Without `Refinement_Completed`, generation is skipped and the comment explains
 how to retry the transition.
 
-QA reviews each draft in Streamlit and can save edits or approve it as a new case.
+QA reviews each draft in Streamlit and can save edits or approve it as a new case. Only users
+listed in `TEST_CASE_APPROVERS` (or `MAINTAINERS` when that is empty) may approve or link a
+case; with neither set, approval is refused.
 Streamlit does not provide similar-case checking or ticket-linking actions. The approved-case
 table continues to show ticket IDs already associated with each case. Recent generations
 show the ticket ID and generation time.
@@ -890,8 +880,8 @@ shows the case ID, title, linked tickets, indexing status, and any indexing erro
 Approval automatically queues Meilisearch indexing; the index status is visible in the
 page and failed indexing can be retried there. Approved cases are included in the lexical
 and TEI hybrid RAG index. Ticket generation uses approved cases associated with the same
-ticket directly from SQLite for coverage and context; pending approved cases are indexed
-before another generation proceeds.
+ticket directly from SQLite for coverage and context, so generation does not wait for the
+index.
 
 To clear manual test-case data from SQLite and Meilisearch for a fresh test run, start the
 RAG profile and run `make flush-test-cases`. The command asks for the exact confirmation
@@ -900,11 +890,10 @@ and `test_case` index documents. Source-code test documents and other RAG data a
 
 Configuration (`.env`, see `.env.example`): set `TRELLO_ENABLED=true`,
 `TRELLO_API_KEY`, `TRELLO_API_SECRET`, `TRELLO_TOKEN`, `TRELLO_BOARD_ID`,
-`TRELLO_CALLBACK_URL`, and the existing model/RAG settings. This flow requires
-`RAG_ENABLED=true`, `RAG_HYBRID_ENABLED=true`, `TEI_URL`, `MEILI_URL` and `MEILI_KEY`;
+`TRELLO_CALLBACK_URL`, `TEST_CASE_APPROVERS` (or `MAINTAINERS`), and the existing model/RAG
+settings. This flow requires `RAG_ENABLED=true`, `MEILI_URL` and `MEILI_KEY`;
 the existing Trello settings validation also requires `LLM_REVIEW_ENABLED=true` and
-`PROXY_URL`/`PROXY_KEY`. A matching Trello move is refused with HTTP 503 until hybrid
-retrieval is enabled. In Docker Compose, TEI_URL is set for the assistant service.
+`PROXY_URL`/`PROXY_KEY`. Hybrid retrieval is optional.
 Register the webhook once after the API is reachable:
 
 ```bash
@@ -1365,3 +1354,24 @@ production deployment.
 - **Model requests fail:** Check the provider key, `CHAT_MODEL`, provider
   availability, and the assistant logs. Recreate services after changing
   `.env`. Avoid sharing secrets or sensitive request contents when sharing logs.
+
+## Unit test run on "Ready for test"
+
+When a card moves from **In Progress** to **Ready for test**, the assistant starts the
+`Ticket tests` workflow for the head commit of the pull request attached to the card and
+comments the result on the card: outcome, commit, passed, failed and skipped counts, the
+failing test names and a link to the run. No label is needed. Generated test pull requests
+that are still open are listed in the comment, because their tests are not part of the run.
+
+Setup:
+
+1. `.github/workflows/ticket-tests.yml` must be on the `main` branch of the tested repository.
+2. Set `TICKET_TEST_REPOSITORY=<owner>/<name>` (and `TRELLO_ENABLED=true`).
+3. `GITHUB_TOKEN` needs Actions read and write and Pull requests read on that repository.
+
+Only pull requests of that repository are run; pull requests from forks are refused. The
+workflow is always dispatched on `main`, has a read-only token and receives no secrets. The
+counts and test names come from a report written by the tested code, so the run conclusion
+shown by GitHub is the authoritative result. A run that has not finished after 60 minutes is
+reported as such.
+

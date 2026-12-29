@@ -32,6 +32,7 @@ class ManualTestCaseStore:
             "duplicate_reviews": "manual_test_case_duplicate_reviews",
             "index_jobs": "manual_test_case_index_jobs",
             "id_sequence": "manual_test_case_id_sequence",
+            "label_requests": "manual_test_case_label_requests",
         }
         with self._database.transaction(write=True) as db:
             counts = {
@@ -42,6 +43,7 @@ class ManualTestCaseStore:
             db.execute("DROP TRIGGER IF EXISTS manual_test_case_revisions_no_delete")
             for table in (
                 "manual_test_case_duplicate_reviews",
+                "manual_test_case_label_requests",
                 "manual_test_case_links",
                 "manual_test_case_index_jobs",
                 "manual_test_case_revisions",
@@ -392,6 +394,7 @@ class ManualTestCaseStore:
         return version, snapshot
 
     def approved_cases_for_ticket(self, ticket_id: str) -> list[dict[str, Any]]:
+        """Approved cases of the ticket, each with the criterion texts it was accepted for."""
         with self._database.transaction() as db:
             rows = db.execute(
                 "SELECT c.case_id, c.payload_json, c.revision, c.content_hash, c.ticket_id "
@@ -400,16 +403,42 @@ class ManualTestCaseStore:
                 "WHERE l.case_id=c.case_id AND l.ticket_id=?)) ORDER BY c.case_id",
                 (ticket_id, ticket_id),
             ).fetchall()
-        return [
-            {
-                "case_id": row["case_id"],
-                "case": json.loads(row["payload_json"]),
-                "revision": row["revision"],
-                "ticket_id": row["ticket_id"],
-                "content_hash": row["content_hash"],
-            }
-            for row in rows
-        ]
+            links = db.execute(
+                "SELECT case_id, covers_json FROM manual_test_case_links WHERE ticket_id=?",
+                (ticket_id,),
+            ).fetchall()
+        # A link made before covered texts were recorded counts for the case's own text.
+        linked = {link["case_id"]: json.loads(link["covers_json"]) for link in links}
+        result = []
+        for row in rows:
+            case = json.loads(row["payload_json"])
+            own = [case["criterion"]] if row["ticket_id"] == ticket_id else []
+            covered = linked.get(row["case_id"])
+            if covered is not None and not covered:
+                covered = [case["criterion"]]
+            result.append(
+                {
+                    "case_id": row["case_id"],
+                    "case": case,
+                    "revision": row["revision"],
+                    "ticket_id": row["ticket_id"],
+                    "content_hash": row["content_hash"],
+                    "covers": own + (covered or []),
+                }
+            )
+        return result
+
+    def label_requests(self) -> list[dict[str, str]]:
+        """Cards whose approved cases changed since their label was last checked."""
+        with self._database.transaction() as db:
+            rows = db.execute(
+                "SELECT card_id, ticket_id FROM manual_test_case_label_requests ORDER BY rowid"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def finish_label_request(self, card_id: str) -> None:
+        with self._database.transaction(write=True) as db:
+            db.execute("DELETE FROM manual_test_case_label_requests WHERE card_id=?", (card_id,))
 
     def unindexed_approved_count(self) -> int:
         with self._database.transaction() as db:
@@ -459,7 +488,8 @@ class ManualTestCaseStore:
         now = utc_now()
         with self._database.transaction(write=True) as db:
             row = db.execute(
-                "SELECT status, revision FROM manual_test_cases WHERE case_id=?",
+                "SELECT status, revision, source_card_id, ticket_id FROM manual_test_cases "
+                "WHERE case_id=?",
                 (case_id,),
             ).fetchone()
             if row is None:
@@ -499,6 +529,7 @@ class ManualTestCaseStore:
                 "state='pending', error_type=NULL, updated_at=excluded.updated_at",
                 (case_id, now),
             )
+            _request_label_check(db, row["source_card_id"], row["ticket_id"])
         result = self.get_case(case_id)
         assert result is not None
         return result
@@ -514,7 +545,8 @@ class ManualTestCaseStore:
         now = utc_now()
         with self._database.transaction(write=True) as db:
             draft = db.execute(
-                "SELECT status, revision, source_card_id, ticket_id FROM manual_test_cases WHERE case_id=?",
+                "SELECT status, revision, source_card_id, ticket_id, payload_json "
+                "FROM manual_test_cases WHERE case_id=?",
                 (case_id,),
             ).fetchone()
             target = db.execute(
@@ -547,11 +579,21 @@ class ManualTestCaseStore:
                 }
             ):
                 raise CaseConflictError("Select a duplicate from the current duplicate-check results.")
+            previous = db.execute(
+                "SELECT covers_json FROM manual_test_case_links WHERE case_id=? AND card_id=?",
+                (target_case_id, draft["source_card_id"]),
+            ).fetchone()
+            covers = json.loads(previous["covers_json"]) if previous else []
+            covers.append(json.loads(draft["payload_json"])["criterion"])
             db.execute(
-                "INSERT INTO manual_test_case_links (case_id, ticket_id, card_id, linked_by, created_at) "
-                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(case_id, card_id) DO NOTHING",
-                (target_case_id, draft["ticket_id"], draft["source_card_id"], actor, now),
+                "INSERT INTO manual_test_case_links "
+                "(case_id, ticket_id, card_id, linked_by, created_at, covers_json) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(case_id, card_id) "
+                "DO UPDATE SET covers_json=excluded.covers_json",
+                (target_case_id, draft["ticket_id"], draft["source_card_id"], actor, now,
+                 _canonical_json(list(dict.fromkeys(covers)))),
             )
+            _request_label_check(db, draft["source_card_id"], draft["ticket_id"])
             db.execute(
                 "UPDATE manual_test_cases SET status='linked', duplicate_of=?, updated_at=? "
                 "WHERE case_id=? AND status='draft' AND revision=?",
@@ -616,6 +658,13 @@ class ManualTestCaseStore:
                     (now, case_id),
                 )
         return bool(changed)
+
+
+def _request_label_check(db, card_id: str, ticket_id: str) -> None:
+    db.execute(
+        "INSERT OR REPLACE INTO manual_test_case_label_requests (card_id, ticket_id) VALUES (?, ?)",
+        (card_id, ticket_id),
+    )
 
 
 def _approved_snapshot(db) -> tuple[str, list[dict[str, Any]]]:

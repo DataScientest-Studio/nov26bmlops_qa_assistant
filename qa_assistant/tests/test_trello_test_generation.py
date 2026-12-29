@@ -1,3 +1,4 @@
+import ast
 from dataclasses import replace
 
 import pytest
@@ -11,14 +12,13 @@ from backend.api.assistant_api.rag.models import Chunk, ChunkKind
 from backend.api.assistant_api.rag.retriever import IndexRetriever
 from backend.api.assistant_api.store.database import Database
 from backend.api.assistant_api.store.trello import TrelloActionStore
+from backend.api.assistant_api.workflow.generation_support import unsafe_use
 from backend.api.assistant_api.workflow.trello_test_generation import (
-    REQUIRED_LABELS,
     REQUEST_PAYLOAD_BYTES,
     TrelloTestGeneration,
     WorkflowError,
     _payload_size,
     _request_for_criterion,
-    is_test_generation_eligible,
     validate_criterion_tests,
 )
 
@@ -30,6 +30,34 @@ TEST_CODE = (
     "    with pytest.raises(ValueError):\n"
     "        raise ValueError\n"
 )
+
+
+CASE = {"AC-107-1": "TC-01", "AC-107-2": "TC-02"}
+CRITERION_TEXT = {
+    "AC-107-1": "An invalid month or a limit under 100 fails before anything is downloaded.",
+    "AC-107-2": "Ingesting the same source twice does not duplicate rows.",
+}
+
+
+def approved_case(criterion_id, case_id=None):
+    return {
+        "case_id": case_id or CASE[criterion_id],
+        "covers": [CRITERION_TEXT[criterion_id]],
+        "case": {
+            "title": f"Manual case for {criterion_id}", "level": "unit",
+            "preconditions": ["No network"], "steps": ["Call ingest"], "expected": "As stated.",
+        },
+    }
+
+
+class FakeCases:
+    def __init__(self):
+        self.items = [approved_case("AC-107-1"), approved_case("AC-107-2")]
+        self.asked = []
+
+    def approved_cases_for_ticket(self, ticket_id):
+        self.asked.append(ticket_id)
+        return self.items
 
 
 class FakeTicketTestWriter:
@@ -45,7 +73,7 @@ class FakeTicketTestWriter:
         if criterion_id == "AC-107-1":
             return GeneratedCriterionTests(
                 imports=["import pytest"],
-                tests=[{"criterion_id": criterion_id, "code": TEST_CODE}],
+                tests=[{"criterion_id": criterion_id, "case_id": CASE[criterion_id], "code": TEST_CODE}],
                 left_out=[],
             )
         return GeneratedCriterionTests(
@@ -56,7 +84,8 @@ class FakeTicketTestWriter:
 
 class Setup:
     def __init__(self, tmp_path, *, result=None):
-        self.card = card(labels=REQUIRED_LABELS)
+        self.card = card(labels=("Refinement_Completed",))
+        self.cases = FakeCases()
         self.board = MemoryBoard(labels=LABELS)
         self.board.add_card(self.card)
         self.pulls = MemoryPullRequests()
@@ -112,6 +141,7 @@ class Setup:
             test_writer=self.writer,
             actions=self.actions,
             retriever=IndexRetriever(self.index),
+            cases=self.cases,
             secrets=("SECRET-TOKEN",),
         )
         self.event = BoardEvent(
@@ -147,12 +177,16 @@ def test_ticket_ac_diff_and_retrieval_context_go_directly_to_test_writer(setup):
     assert request["retrieved_existing_tests"][0]["symbol"] == "test_month_is_rejected"
     assert request["specification"][0]["section"] == "3"
     assert "approved_scenarios" not in request and "code_review" not in request
-    assert setup.pulls.published[0]["branch"] == "qa-assistant/tx-107-tests"
+    assert [item["case_id"] for item in request["approved_test_cases"]] == ["TC-01"]
+    assert setup.cases.asked == ["TX-107"]
+    assert setup.pulls.published[0]["branch"] == "qa-assistant/tx-107-tests-aaaaaaa"
     assert setup.pulls.published[0]["base"] == "feature/ingest"
     assert "AC-107-1" in setup.pulls.published[0]["files"][
         "tests/test_tx_107_acceptance_criteria.py"
     ]
-    assert "TC_Gen_Completed" in setup.board.card("c1").labels
+    content = setup.pulls.published[0]["files"]["tests/test_tx_107_acceptance_criteria.py"]
+    assert "# ticket: TX-107 criterion: AC-107-1 case: TC-01 report: " in content
+    assert "Approved cases without a test: TC-02" in setup.pulls.published[0]["body"]
     assert "Refinement_Completed" in setup.board.card("c1").labels
     assert "Test_Gen_Completed" in setup.board.card("c1").labels
     assert "Test_Gen_In_Progress" not in setup.board.card("c1").labels
@@ -168,33 +202,129 @@ def test_duplicate_delivery_generates_and_publishes_once(setup):
 
 
 @pytest.mark.parametrize(
-    "labels,attachments",
+    "labels,attachments,reason",
     [
-        (("TC_Gen_Completed",), ()),
-        (REQUIRED_LABELS, ()),
+        ((), (card().attachments[0],), "Refinement_Completed"),
+        (("Refinement_Completed",), (), "exactly one GitHub pull request"),
         (
-            REQUIRED_LABELS,
+            ("Refinement_Completed",),
             (
                 card().attachments[0],
                 Attachment("second PR", "https://github.com/acme/taxi/pull/8"),
             ),
+            "exactly one GitHub pull request",
         ),
     ],
 )
-def test_missing_or_ambiguous_prerequisites_are_ignored(setup, labels, attachments):
-    altered = Card(
-        setup.card.id,
-        setup.card.name,
-        setup.card.desc,
-        setup.card.list_name,
-        labels,
-        attachments,
+def test_a_missing_prerequisite_is_explained_on_the_card(setup, labels, attachments, reason):
+    setup.board.add_card(Card(
+        setup.card.id, setup.card.name, setup.card.desc, setup.card.list_name, labels, attachments,
+    ))
+
+    assert setup.automation.handle(setup.event) == "not_ready"
+    assert setup.writer.calls == [] and setup.pulls.published == []
+    assert reason in setup.board.comments[-1][1]
+    assert setup.actions.status(setup.event.action_id) == "done"
+
+
+def test_nothing_is_generated_without_an_approved_case(setup):
+    setup.cases.items = []
+
+    assert setup.automation.handle(setup.event) == "not_ready"
+    assert setup.writer.calls == []
+    assert "approved test case" in setup.board.comments[-1][1]
+
+
+def test_a_criterion_without_an_approved_case_is_left_out(setup):
+    setup.cases.items = [approved_case("AC-107-1")]
+
+    assert setup.automation.handle(setup.event) == "tests_ready"
+    assert len(setup.writer.calls) == 1
+    assert "AC-107-2 was left out: It has no approved test case." in setup.board.comments[-1][1]
+
+
+def test_a_case_approved_for_an_older_criterion_text_does_not_count(setup):
+    changed = approved_case("AC-107-1")
+    changed["covers"] = ["An invalid month fails."]
+    setup.cases.items = [changed]
+
+    assert setup.automation.handle(setup.event) == "not_ready"
+
+
+def _one_test(**fields):
+    return GeneratedCriterionTests(
+        imports=["import pytest"],
+        tests=[{"criterion_id": "AC-107-1", "code": TEST_CODE, **fields}],
+        left_out=[],
     )
 
-    assert not is_test_generation_eligible(setup.event, altered)
-    assert setup.automation.handle(setup.event, altered) == "ignored"
-    assert setup.writer.calls == [] and setup.pulls.published == []
-    assert setup.actions.status(setup.event.action_id) is None
+
+@pytest.mark.parametrize("fields", [{"case_id": "TC-99"}, {}])
+def test_a_test_must_follow_an_approved_case_or_say_why_not(setup, fields):
+    setup.cases.items = [approved_case("AC-107-1")]
+    setup.writer.result = _one_test(**fields)
+
+    assert setup.automation.handle(setup.event) == "failed"
+    assert setup.pulls.published == []
+
+
+def test_an_extra_test_is_marked_for_the_reviewer(setup):
+    setup.cases.items = [approved_case("AC-107-1")]
+    setup.writer.result = _one_test(extra_reason="The change also touches retries.")
+
+    assert setup.automation.handle(setup.event) == "tests_ready"
+    published = setup.pulls.published[0]
+    content = published["files"]["tests/test_tx_107_acceptance_criteria.py"]
+    assert "case: none report: " in content
+    assert "# extra test, check the expected result: The change also touches retries." in content
+    assert "1 extra test(s) follow no approved case" in published["body"]
+
+
+def test_tests_already_in_the_branch_are_not_written_over(setup):
+    setup.pulls.add(pull(), {"tests/test_tx_107_acceptance_criteria.py": "# reviewed\n"})
+
+    assert setup.automation.handle(setup.event) == "tests_ready"
+    assert list(setup.pulls.published[0]["files"]) == [
+        "tests/test_tx_107_acceptance_criteria_aaaaaaa.py"
+    ]
+
+
+def test_a_stored_job_is_run_after_a_restart(setup):
+    assert setup.automation.enqueue(setup.event) == "queued"
+    setup.actions.start(setup.event.action_id)
+
+    setup.automation.run_pending()
+    setup.automation.run_pending()
+
+    assert setup.actions.status(setup.event.action_id) == "done"
+    assert len(setup.pulls.published) == 1
+
+
+@pytest.mark.parametrize("code", [
+    "import os\n",
+    "from os import environ\n",
+    "import subprocess\n",
+    "import requests\n",
+    "from services.pipeline.flow import requests\n",
+    "def test_a():\n    __import__('os')\n",
+    "def test_a():\n    open('.env').read()\n",
+    "def test_a():\n    flow.os.getenv('TOKEN')\n",
+    "def test_a():\n    flow.requests.get('http://x')\n",
+    "def test_a():\n    ().__class__.__subclasses__()\n",
+    "@pytest.mark.skip\ndef test_a():\n    pass\n",
+    "def test_a():\n    pytest.skip('later')\n",
+])
+def test_unsafe_code_is_named(code):
+    assert unsafe_use(ast.parse(code))
+
+
+@pytest.mark.parametrize("code", [
+    "import json\nfrom services.pipeline import flow\n",
+    "def test_a(monkeypatch, tmp_path):\n    monkeypatch.setattr(flow.requests, 'get', fake)\n",
+    "def test_a(monkeypatch):\n    monkeypatch.setenv('API_URL', 'x')\n",
+])
+def test_ordinary_test_code_is_allowed(code):
+    assert unsafe_use(ast.parse(code)) is None
 
 
 def test_a_model_criterion_not_on_the_ticket_fails_before_publication(setup):
@@ -223,7 +353,7 @@ def test_missing_pytest_import_is_added_and_validated_before_publication(setup):
             if criterion_id == "AC-107-1":
                 return GeneratedCriterionTests(
                     imports=["from services.pipeline.flow import ingest"],
-                    tests=[{"criterion_id": criterion_id, "code": (
+                    tests=[{"criterion_id": criterion_id, "case_id": CASE[criterion_id], "code": (
                         "def test_invalid_month():\n"
                         "    with pytest.raises(ValueError):\n"
                         "        ingest(month=13, limit=200)\n"
@@ -262,7 +392,7 @@ def test_other_missing_names_are_repaired_once_within_budget(setup, repair_succe
             if "problems_to_fix" in data and repair_succeeds:
                 code = "def test_value():\n    missing = 1\n    assert missing == 1\n"
             return GeneratedCriterionTests(
-                imports=[], tests=[{"criterion_id": criterion_id, "code": code}], left_out=[],
+                imports=[], tests=[{"criterion_id": criterion_id, "case_id": CASE[criterion_id], "code": code}], left_out=[],
             )
 
     writer = Writer()
@@ -300,7 +430,7 @@ def test_non_test_top_level_code_is_repaired_once_before_publication(setup, repa
             prefix = "" if "problems_to_fix" in data and repair_succeeds else extra
             return GeneratedCriterionTests(
                 imports=[],
-                tests=[{"criterion_id": criterion_id,
+                tests=[{"criterion_id": criterion_id, "case_id": CASE[criterion_id],
                         "code": prefix + "def test_value():\n    assert True\n"}],
                 left_out=[],
             )
@@ -328,11 +458,11 @@ def test_large_invalid_answer_is_regenerated_without_exceeding_request_budget(se
                     left_out=[{"criterion_id": criterion_id, "reason": "Already covered."}],
                 )
             extra = "" if "problems_to_fix" in data else (
-                "def helper():\n    return 1\n\n#" + "x" * 2500 + "\n"
+                "def helper():\n    return 1\n\n#" + "x" * 13000 + "\n"
             )
             return GeneratedCriterionTests(
                 imports=[],
-                tests=[{"criterion_id": criterion_id,
+                tests=[{"criterion_id": criterion_id, "case_id": CASE[criterion_id],
                         "code": extra + "def test_value():\n    assert True\n"}],
                 left_out=[],
             )
@@ -348,7 +478,8 @@ def test_large_invalid_answer_is_regenerated_without_exceeding_request_budget(se
 def test_forbidden_operations_are_not_retried_or_published(setup):
     setup.writer.result = GeneratedCriterionTests(
         imports=[],
-        tests=[{"criterion_id": "AC-107-1", "code": "def test_value():\n    exec('pass')\n"}],
+        tests=[{"criterion_id": "AC-107-1", "case_id": "TC-01",
+                "code": "def test_value():\n    exec('pass')\n"}],
         left_out=[],
     )
     assert setup.automation.handle(setup.event) == "failed"
@@ -537,6 +668,7 @@ def test_duplicate_function_names_across_batches_prevent_publication(setup):
             return GeneratedCriterionTests(
                 imports=["import pytest"],
                 tests=[{"criterion_id": data["acceptance_criteria"][0]["criterion_id"],
+                        "case_id": CASE[data["acceptance_criteria"][0]["criterion_id"]],
                         "code": TEST_CODE}],
                 left_out=[],
             )
