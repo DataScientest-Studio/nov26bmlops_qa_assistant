@@ -36,6 +36,7 @@ def github_adapter(monkeypatch):
 
 @pytest.fixture
 def client(monkeypatch, github_adapter):
+    monkeypatch.setenv("GITHUB_ENABLED", "true")
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", SECRET)
     monkeypatch.setenv("GITHUB_PROJECT_STATUS_FIELD_ID", FIELD_ID)
     monkeypatch.setenv("GROQ_API_KEY", "test-key")

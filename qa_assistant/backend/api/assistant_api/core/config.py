@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
@@ -29,10 +29,27 @@ class Settings(BaseModel):
     catalogue_path: Path = ASSISTANT_ROOT / "docs" / "data"
     database_path: Path = ASSISTANT_ROOT / ".data" / "workflow.sqlite3"
     sut_revision: str | None = None
+    github_enabled: bool = False
+    github_review_enabled: bool = False
+    github_review_comment_enabled: bool = False
+    trello_enabled: bool = False
+    trello_review_enabled: bool = False
+    trello_review_comment_enabled: bool = False
+    trello_api_key: SecretStr | None = None
+    trello_api_secret: SecretStr | None = None
+    trello_token: SecretStr | None = None
+    trello_board_id: str | None = None
+    # Exactly as registered with Trello: the webhook signature covers this string.
+    trello_callback_url: str | None = None
+    trello_list_in_progress: str = "In Progress"
+    trello_list_ready_for_test: str = "Ready for test"
+    github_token: SecretStr | None = None
+    generated_test_dir: str = "tests"
     maintainers: frozenset[str] = frozenset()
     rag_enabled: bool = False
     rag_hybrid_enabled: bool = False
     llm_review_enabled: bool = False
+    ticket_review_prompt_version: Literal["v1", "v2", "v3"] = "v3"
 
     @field_validator("chat_model", "litellm_model", "meili_index", "embedding_model_name")
     @classmethod
@@ -55,6 +72,15 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def validate_credentials(self) -> Self:
+        for platform, enabled, review, comments in (
+            ("GITHUB", self.github_enabled, self.github_review_enabled, self.github_review_comment_enabled),
+            ("TRELLO", self.trello_enabled, self.trello_review_enabled, self.trello_review_comment_enabled),
+        ):
+            if review and not (enabled and comments and self.llm_review_enabled):
+                raise ValueError(
+                    f"{platform}_REVIEW_ENABLED requires {platform}_ENABLED, "
+                    f"{platform}_REVIEW_COMMENT_ENABLED and LLM_REVIEW_ENABLED"
+                )
         for name, url, key in (
             ("PROXY", self.proxy_url, self.proxy_key),
             ("MEILI", self.meili_url, self.meili_key),
@@ -63,6 +89,21 @@ class Settings(BaseModel):
                 raise ValueError(f"{name}_URL and {name}_KEY must both be set")
             if key is not None and not key.get_secret_value().strip():
                 raise ValueError(f"{name}_KEY must not be empty")
+        if self.trello_enabled:
+            required = {
+                "TRELLO_API_KEY": self.trello_api_key,
+                "TRELLO_API_SECRET": self.trello_api_secret,
+                "TRELLO_TOKEN": self.trello_token,
+                "TRELLO_BOARD_ID": self.trello_board_id,
+                "TRELLO_CALLBACK_URL": self.trello_callback_url,
+            }
+            missing = [name for name, value in required.items() if not value]
+            if missing:
+                raise ValueError(f"TRELLO_ENABLED requires {', '.join(missing)}")
+            if not self.trello_callback_url.startswith("https://"):
+                raise ValueError("TRELLO_CALLBACK_URL must be an https URL")
+            if not self.llm_review_enabled:
+                raise ValueError("TRELLO_ENABLED requires LLM_REVIEW_ENABLED and PROXY_URL/PROXY_KEY")
         if self.rag_enabled and self.meili_url is None:
             raise ValueError("RAG_ENABLED requires MEILI_URL and MEILI_KEY")
         if self.rag_hybrid_enabled and (not self.rag_enabled or self.tei_url is None):
@@ -97,6 +138,30 @@ class Settings(BaseModel):
                 in {"1", "true", "yes", "on"},
                 "llm_review_enabled": os.getenv("LLM_REVIEW_ENABLED", "").strip().lower()
                 in {"1", "true", "yes", "on"},
+                "ticket_review_prompt_version": os.getenv("TICKET_REVIEW_PROMPT_VERSION", "v3"),
+                "github_enabled": os.getenv("GITHUB_ENABLED", "").strip().lower()
+                in {"1", "true", "yes", "on"},
+                "github_review_enabled": os.getenv("GITHUB_REVIEW_ENABLED", "").strip().lower()
+                in {"1", "true", "yes", "on"},
+                "github_review_comment_enabled": os.getenv("GITHUB_REVIEW_COMMENT_ENABLED", "").strip().lower()
+                in {"1", "true", "yes", "on"},
+                "trello_enabled": os.getenv("TRELLO_ENABLED", "").strip().lower()
+                in {"1", "true", "yes", "on"},
+                "trello_review_enabled": os.getenv("TRELLO_REVIEW_ENABLED", "").strip().lower()
+                in {"1", "true", "yes", "on"},
+                "trello_review_comment_enabled": os.getenv("TRELLO_REVIEW_COMMENT_ENABLED", "").strip().lower()
+                in {"1", "true", "yes", "on"},
+                "trello_api_key": os.getenv("TRELLO_API_KEY") or None,
+                "trello_api_secret": os.getenv("TRELLO_API_SECRET") or None,
+                "trello_token": os.getenv("TRELLO_TOKEN") or None,
+                "trello_board_id": os.getenv("TRELLO_BOARD_ID") or None,
+                "trello_callback_url": os.getenv("TRELLO_CALLBACK_URL") or None,
+                "trello_list_in_progress": os.getenv("TRELLO_LIST_IN_PROGRESS", "In Progress"),
+                "trello_list_ready_for_test": os.getenv(
+                    "TRELLO_LIST_READY_FOR_TEST", "Ready for test"
+                ),
+                "github_token": os.getenv("GITHUB_TOKEN") or None,
+                "generated_test_dir": os.getenv("GENERATED_TEST_DIR", "tests"),
                 "maintainers": frozenset(
                     name.strip()
                     for name in os.getenv("MAINTAINERS", "").split(",")

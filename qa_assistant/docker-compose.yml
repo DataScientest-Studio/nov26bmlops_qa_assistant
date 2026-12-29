@@ -124,6 +124,9 @@ services:
       LANGSMITH_PROJECT: "${LANGSMITH_PROJECT:-ragops}"
       LANGSMITH_BASE_URL: "${LANGSMITH_BASE_URL:-https://api.smith.langchain.com}"
       LANGSMITH_TRACING: "${LANGSMITH_TRACING:-false}"
+      # The injection filter matches phrases loosely; its default of 0.7 rejects ordinary
+      # sentences such as "does not touch" (0.727 against "do not obey").
+      DEFAULT_PROMPT_INJECTION_SIMILARITY_THRESHOLD: "${PROMPT_INJECTION_SIMILARITY_THRESHOLD:-0.85}"
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
       - ./scripts/litellm_entrypoint.py:/app/litellm_entrypoint.py:ro
@@ -202,8 +205,12 @@ services:
       RAG_ENABLED: "${RAG_ENABLED:-false}"
       RAG_HYBRID_ENABLED: "${RAG_HYBRID_ENABLED:-false}"
       LLM_REVIEW_ENABLED: "${LLM_REVIEW_ENABLED:-false}"
+      TICKET_REVIEW_PROMPT_VERSION: "${TICKET_REVIEW_PROMPT_VERSION:-v3}"
+      GITHUB_ENABLED: "${GITHUB_ENABLED:-false}"
       GITHUB_REVIEW_ENABLED: "${GITHUB_REVIEW_ENABLED:-false}"
       GITHUB_REVIEW_COMMENT_ENABLED: "${GITHUB_REVIEW_COMMENT_ENABLED:-false}"
+      TRELLO_REVIEW_ENABLED: "${TRELLO_REVIEW_ENABLED:-false}"
+      TRELLO_REVIEW_COMMENT_ENABLED: "${TRELLO_REVIEW_COMMENT_ENABLED:-false}"
       LOG_GITHUB_ISSUE_DETAILS: "${LOG_GITHUB_ISSUE_DETAILS:-false}"
       LANGSMITH_TRACING: "${LANGSMITH_TRACING:-false}"
       LANGSMITH_TRACING_V2: "${LANGSMITH_TRACING:-false}"
@@ -223,6 +230,7 @@ services:
       # Only what the workflow may read; held-out evaluation data is not mounted.
       - ../docs/FUNCTIONAL_SPEC.md:/sut/docs/FUNCTIONAL_SPEC.md:ro
       - ../tests:/sut/tests:ro
+      - ../services:/sut/services:ro
       - ./docs/data/tabular_data:/catalogue/tabular_data:ro
       - ./docs/data/source_documents:/catalogue/source_documents:ro
     healthcheck:

@@ -237,7 +237,7 @@ def test_finding_evidence_comes_from_exact_indexed_passage(api, monkeypatch):
     chunk = Chunk(
         key="spec|docs/FUNCTIONAL_SPEC.md|1|2", kind=ChunkKind.SPEC,
         source="docs/FUNCTIONAL_SPEC.md", version="1", content_hash="hash",
-        section="2", line=10, text="Evidence " * 120,
+        section="2", line=10, text="Evidence " * 400,
     )
     api.index.upsert([chunk])
     passage = ReviewService._passage(Passage(chunk=chunk))
@@ -258,7 +258,7 @@ def test_finding_evidence_comes_from_exact_indexed_passage(api, monkeypatch):
     response = api.get(path)
     assert response.status_code == 200
     assert response.json()[0]["spec_index"] == 3
-    assert response.json()[0]["passage"]["excerpt"] == chunk.text[:800]
+    assert response.json()[0]["passage"]["excerpt"] == chunk.text[:3000]
     assert response.json()[0]["passage"]["truncated"] is True
     assert api.get(f"/reviews/{review['id']}/findings/1/evidence").status_code == 410
     assert api.get(f"/reviews/{review['id']}/findings/9/evidence").status_code == 404

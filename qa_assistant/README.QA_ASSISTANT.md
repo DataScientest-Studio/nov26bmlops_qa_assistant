@@ -10,6 +10,11 @@ optimal, the pipeline generates and explains tests; otherwise, it returns the
 analysis only. Model responses may vary and generated code should be reviewed
 before use.
 
+See the [use-case catalogue](./docs/use-cases.md),
+[component diagram](./docs/architecture.md), and
+[Trello sequence diagrams](./docs/sequence-diagrams.md) for an overview of the
+workflows and their supporting services.
+
 ## Project structure
 
 The active application is organized as follows (individual route, agent, UI,
@@ -201,7 +206,7 @@ The assistant accepts `POST /github/webhook` for an organization-level
 GitHub Projects item event. Set `GITHUB_WEBHOOK_SECRET` to a long random secret
 and `GITHUB_PROJECT_STATUS_FIELD_ID` to the node ID of that project's Status
 field in `qa_assistant/.env`, then rebuild the assistant container. Both are
-required; without them the endpoint responds with 503. The field ID identifies
+required, along with `GITHUB_ENABLED=true`; without them the endpoint responds with 503. The field ID identifies
 one project's field, not a status option ID. Configure the GitHub App described
 below to fetch issues for matching status changes.
 
@@ -296,7 +301,8 @@ values missing from a delivery cannot be inferred.
 #### Automatic GitHub issue reviews
 
 After enabling the model-assisted review prerequisites described below, set
-`GITHUB_REVIEW_ENABLED=true` in `.env` and rebuild the assistant. For matching
+`GITHUB_ENABLED=true`, `GITHUB_REVIEW_ENABLED=true`, and
+`GITHUB_REVIEW_COMMENT_ENABLED=true` in `.env` and rebuild the assistant. For matching
 `Draft` to `Backlog` changes on an existing GitHub Issue, the webhook persists
 the delivery to the workflow SQLite database and responds without waiting for
 GitHub or the model. A background worker fetches and reviews the issue; the
@@ -393,7 +399,8 @@ Review comments include the
 assessment summary, findings, clarification questions, review notes and available
 specification references; they are marked as AI-generated drafts requiring
 human review. Blocked reviews are not posted. Disabling the flag stops pending
-comments from being sent; reenabling it resumes them. Before posting a format
+comments from being sent; automatic review must also be disabled while comments
+are disabled. Before posting a format
 reminder, the worker checks the issue again and skips the comment if the format
 has already been fixed.
 
@@ -599,6 +606,12 @@ context is missing. Model errors block the review. Re-run `make ingest` after
 source changes. Rule-based ambiguity detection uses a short phrase list; an
 unflagged criterion is not necessarily clear.
 
+For ticket review, retrieved specification chunks include up to 3,000
+characters each; other retrieved excerpts remain limited to 800 characters.
+An oversized spec chunk is marked truncated in the model input and reported
+in the review notes. Retrieval can still miss a section or parts of a section
+split across chunks, so this is not a guarantee of complete specification context.
+
 The model receives explicit zero-based specification passage indices. Invalid
 criterion or specification references are rejected rather than silently
 discarded; the worker retries once with a validation reason and bypasses the
@@ -695,6 +708,213 @@ If the displayed object has changed, the API returns 409; reload the review
 before voting. Votes for an earlier source or finding are not counted against
 its replacement.
 
+## Trello trigger
+
+A separate ticket review runs when a card moves from `Draft` to `To Do`.
+Cards with the `Refinement_Completed` label are ignored by this review trigger. Otherwise it
+reads the card title and description, not a pull request, and posts the ticket
+review as a card comment without changing the description. Set
+`TRELLO_ENABLED=true`, `TRELLO_REVIEW_ENABLED=true`,
+`TRELLO_REVIEW_COMMENT_ENABLED=true`, `RAG_ENABLED=true`, and
+`LLM_REVIEW_ENABLED=true` with the Trello credentials and HTTPS callback.
+The card uses the GitHub ticket format described above, but acceptance criteria can be
+either checkbox items (`- [ ] AC-101-1: ...`) or plain bullets
+(`- AC-101-1: ...`). An invalid card receives a format reminder without a model call,
+then gets `Format_Error` and returns to `Draft`. Remove this format-related label
+manually after fixing the card; later reviews do not remove it automatically.
+
+The board must have `Draft`, `To Do`, and `Done` lists and the labels
+`Reviewing`, `Needs_Answers`, `AI_Approved`, `Review_Error`, and `Format_Error`.
+Model-review state changes replace other GitHub-style workflow labels, but leave
+`Format_Error` for manual removal. A review with questions is commented
+before setting `Needs_Answers` and moving the card back
+to `Draft`; without questions it receives `AI_Approved`. A blocked review gets
+`Review_Error` and returns to `Draft`. Review and comment jobs are persisted;
+if comment delivery is uncertain, inspect the card before retrying.
+
+Ticket review uses `TICKET_REVIEW_PROMPT_VERSION=v3` by default: a concise
+refinement-focused prompt that explicitly checks each criterion for material
+gaps without repeating answers already in the supplied context. Set it to `v1`
+for the original prompt and detailed comment, or `v2` for the previous concise
+prompt, to compare. The setting affects both
+Trello and GitHub ticket reviews. The prompt version is stored with each new
+model review and shown in its comment; old reviews retain the legacy format.
+All model findings, rule-based questions, references and review notes remain
+visible. Conciseness depends on the model, and a review is still a draft.
+
+To compare, set the version in `qa_assistant/.env` (a shell environment
+variable of the same name takes precedence), then rebuild and recreate the
+assistant from the `qa_assistant` directory:
+
+```bash
+docker compose up -d --build assistant
+docker compose exec -T assistant python -c \
+  'from backend.api.assistant_api.core.config import Settings; print(Settings.from_env().ticket_review_prompt_version)'
+```
+
+Use the same unchanged card and context for each run. Make sure it has no
+`Refinement_Completed` label, then move it from `Draft` to `To Do` to create
+a new review. After the first review finishes, change the version, recreate
+the assistant, and repeat the transition; previously stored reviews and queued
+comments are not regenerated. Compare questions and evidence as well as length:
+different model responses need not identify the same issues.
+
+The note about the commit of the inspected checkout refers to the local TaxiFare
+files used for review context, not an attached PR. `SUT_REVISION` records the
+checkout revision for traceability; if unset, the review still records file
+content hashes. `make up` exports the local Git HEAD as `SUT_REVISION`, whereas
+direct Compose commands use its configured environment value. A commit identifier
+alone does not establish that the mounted files have no uncommitted changes.
+
+Failed label/list updates can be retried without posting another comment:
+
+```bash
+docker compose exec -T assistant python -c \
+  'import sys; from backend.api.assistant_api.workflow.trello_reviews import get_trello_review_queue; print(get_trello_review_queue().retry_update(sys.argv[1]))' \
+  '<trello-action-id>'
+```
+
+Follow Trello webhook, review, comment, label/list update and existing automation
+progress in the assistant logs with `docker compose logs -f assistant`. Progress entries
+include action and card IDs, but not card descriptions or review text. Missing workflow
+labels are identified by `missing_label` in the error log. Required label IDs are checked
+before modifying existing card labels; other Trello errors can still leave partial updates.
+
+When RAG and an integration are enabled, Done tickets from that platform are
+indexed at startup, after board status/list changes, periodically and by
+`make ingest`. GitHub reviews use GitHub Done issues; Trello reviews use
+Trello Done cards. Done card comments are not indexed. Invalid Done cards are
+excluded and receive a format reminder when Trello review comments are enabled.
+The same `Format_Error` label is added to invalid Done cards without moving them.
+Synchronization removes it after the card is valid only if it added the label;
+labels already present or used by ticket review are left for manual removal.
+Existing `RAG_Format_Error` labels are not changed automatically.
+If Trello's response makes label ownership uncertain, the label is not removed
+automatically; check the assistant logs and inspect the card.
+
+**Configuration migration:** Existing installations must explicitly set
+`GITHUB_ENABLED=true` to keep GitHub integration enabled. For automatic review,
+set both the platform's `*_REVIEW_ENABLED=true` and
+`*_REVIEW_COMMENT_ENABLED=true`; review with comments disabled is invalid.
+`TRELLO_ENABLED` controls both the manual test-case workflow below and the
+PR-based pytest generation described next. The separate `Draft` → `To Do`
+ticket-review flow remains controlled by `TRELLO_REVIEW_ENABLED`.
+
+### PR-based pytest generation
+
+When a card moves from the configured `In Progress` list to `Ready for test`,
+the assistant generates pytest tests only if the current card has both
+`TC_Gen_Completed` and `Refinement_Completed` and exactly one valid GitHub pull
+request attachment. Missing labels, no valid PR, or multiple valid PRs cause the
+event to be ignored without a queue entry or card comment. If Trello cannot be
+read to check those prerequisites, the webhook responds with HTTP 503.
+
+This flow does not run the PR code-review or scenario-generation steps. The
+test writer receives the card's acceptance criteria, the attached PR's diff and
+Python source at its head commit, specification context, and RAG retrieval
+results for current TaxiFare source and existing tests/fixtures/helpers. The
+criteria are the only source of required behavior; implementation and retrieved
+tests are context, not new requirements. Before publishing, generated output is
+checked for ticket criterion IDs, Python syntax, missing names, and disallowed
+operations.
+
+For PR-based generation, each acceptance criterion is processed separately with
+criterion-specific retrieval. Each request includes abbreviated earlier generated
+tests to help avoid duplication. The serialized request payload is conservatively
+limited to 2,600 ASCII bytes, and the OpenAI-compatible test writer caps output at
+2,048 tokens. Context may therefore be shortened; if the ticket and previous test
+summaries leave too little room, generation fails rather than silently truncating
+criteria. These limits reduce request size but cannot guarantee a provider's token
+count or available per-minute quota. A provider JSON-format error or rate limit
+is retried once; persistent errors stop generation without publishing a PR.
+Combined results are checked for missing criteria, repeated function names and
+identical test bodies, though semantic duplicates may still require review.
+If the only unresolved name is `pytest`, its import is added and the result is
+validated again. For other unresolved names, the writer gets one budgeted
+correction attempt; an unresolved or invalid correction is not published.
+The same correction applies when generated test code includes non-test
+top-level statements. If the previous output exceeds the request budget, the
+writer receives the validation problem and regenerates without that output.
+Changed application Python files take priority over test and non-Python files.
+When possible, code excerpts and diff hunks are selected using criterion terms,
+and unused context quotas are reassigned to available context. Relevance is
+heuristic and excerpts can still omit important code. If all criteria are left
+out, the failure comment includes their reported reasons, subject to the
+comment length limit.
+
+The board needs the `Test_Gen_In_Progress`, `Test_Gen_Completed`, and
+`Test_Gen_Error` labels. The assistant adds `Test_Gen_In_Progress` while
+working, `Test_Gen_Completed` after publishing, and `Test_Gen_Error` on
+failure. A retry clears `Test_Gen_Error` without changing `Review_Error`.
+It creates or updates a
+`qa-assistant/<ticket>-tests` branch from the attached PR's head commit and
+opens a separate PR targeting that same head branch. This currently supports
+same-repository PRs only; fork PRs fail visibly. The assistant does not execute
+the generated tests; CI runs them. A reviewer must review and merge the test PR.
+
+Enable `RAG_ENABLED=true` and configure `GITHUB_TOKEN` with repository Contents
+and Pull requests read/write access. The assistant also requires the existing
+Trello and model settings described above. This flow does not require hybrid
+retrieval; the separate manual test-case workflow still requires
+`RAG_HYBRID_ENABLED=true` and `TEI_URL`.
+
+### Manual test cases
+
+The board needs the `Refinement_Completed`, `TC_Gen_In_Progress`, `TC_Gen_Completed`,
+`Review_Error`, and `blocked` labels. When a card with
+the `Refinement_Completed` label moves from `To Do` to `In Progress`, the
+assistant parses the card's explicit acceptance criteria and uses only specification
+sections referenced by that card to clarify them; specification-only requirements do not
+create standalone cases. Approved cases already associated with that ticket (including
+explicit ticket links) are used to identify covered criteria. Only uncovered criteria are
+sent for generation. If all criteria are covered, no draft is created, the card receives an
+explanatory comment, and `TC_Gen_Completed` is applied.
+
+Generated cases must use an exact ticket criterion ID and text and cite the criterion in
+their basis. Invalid cases are excluded; valid cases are retained and Trello receives a
+comment explaining exclusions. If no output case passes validation, `Review_Error` is
+applied. If the writer returns no cases for ambiguous or unsupported criteria, the existing
+`blocked` behavior remains. It does not inspect a pull request, review code, write pytest
+files, or publish a PR. Test cases and generation questions are stored in the shared SQLite
+workflow database (`WORKFLOW_DATABASE_PATH`); the card description is not changed. The card
+receives a short comment with the case count and an instruction to use the Streamlit
+**Test case review** page. Without `Refinement_Completed`, generation is skipped and the comment explains
+how to retry the transition.
+
+QA reviews each draft in Streamlit and can save edits or approve it as a new case.
+Streamlit does not provide similar-case checking or ticket-linking actions. The approved-case
+table continues to show ticket IDs already associated with each case. Recent generations
+show the ticket ID and generation time.
+Each saved test case receives a sequential `TC-01`-style ID. The approved-case table
+shows the case ID, title, linked tickets, indexing status, and any indexing error.
+Approval automatically queues Meilisearch indexing; the index status is visible in the
+page and failed indexing can be retried there. Approved cases are included in the lexical
+and TEI hybrid RAG index. Ticket generation uses approved cases associated with the same
+ticket directly from SQLite for coverage and context; pending approved cases are indexed
+before another generation proceeds.
+
+To clear manual test-case data from SQLite and Meilisearch for a fresh test run, start the
+RAG profile and run `make flush-test-cases`. The command asks for the exact confirmation
+`flush`; it removes manual cases, their generation history, links, revisions, ID sequence,
+and `test_case` index documents. Source-code test documents and other RAG data are retained.
+
+Configuration (`.env`, see `.env.example`): set `TRELLO_ENABLED=true`,
+`TRELLO_API_KEY`, `TRELLO_API_SECRET`, `TRELLO_TOKEN`, `TRELLO_BOARD_ID`,
+`TRELLO_CALLBACK_URL`, and the existing model/RAG settings. This flow requires
+`RAG_ENABLED=true`, `RAG_HYBRID_ENABLED=true`, `TEI_URL`, `MEILI_URL` and `MEILI_KEY`;
+the existing Trello settings validation also requires `LLM_REVIEW_ENABLED=true` and
+`PROXY_URL`/`PROXY_KEY`. A matching Trello move is refused with HTTP 503 until hybrid
+retrieval is enabled. In Docker Compose, TEI_URL is set for the assistant service.
+Register the webhook once after the API is reachable:
+
+```bash
+uv run python -m backend.adapters.trello.register
+```
+
+Trello may deliver an action more than once; durable queues deduplicate action IDs and
+avoid automatically repeating uncertain comment writes. The manual workflow is covered
+with the simulated `MemoryBoard` adapter in the tests.
+
 ## Documents
 
 Document edits create immutable revisions; deletion marks a document as
@@ -715,6 +935,7 @@ reviews rather than automatically restoring it.
 | `make build`        | Build service images.                                                               |
 | `make up`           | Start services and display their local URLs.                                        |
 | `make rag-up`       | Start Meilisearch, its index setup and the TEI embedding server (`rag` profile).    |
+| `make flush-test-cases` | Clear manual test cases from SQLite and Meilisearch after confirmation.          |
 | `make down`         | Stop and remove the Compose containers and network; retain volumes.                 |
 | `make rebuild`      | Stop, rebuild, and start the services, then display their local URLs.               |
 | `make logs`         | Follow service logs.                                                                |
@@ -769,12 +990,14 @@ when a source could not be read.
 | `docs/FUNCTIONAL_SPEC.md` | one per numbered section, its own text only | revision number from the document store |
 | GitHub Project `Done` issues | one per ticket and one per criterion; issue comments are excluded | hash of issue content |
 | `tests/*.py` | one per test, fixture and helper, decorators included | hash of the file; the checkout commit is stored as `sha` |
+| `services/**/*.py` | one per application function, class method, or module-level import/constant group | hash of the file; the checkout commit is stored as `sha` |
 
 Rules the ingestion follows:
 
 - It reads only through the source allowlist (`build_reader` in
-  `workflow/factory.py`). It never walks `docs/data`, and a held-out file or an
-  `REF-` identifier in a chunk stops the run (`HeldOutDocument`).
+  `workflow/factory.py`), including the read-only mounted `services/` source
+  tree. It never walks `docs/data`, and a held-out file or an `REF-` identifier
+  in a chunk stops the run (`HeldOutDocument`).
 - An edited source adds new chunks and flags the older ones as not current;
   a deleted document or a removed test file is flagged as deleted. Search
   returns only current, not deleted chunks.

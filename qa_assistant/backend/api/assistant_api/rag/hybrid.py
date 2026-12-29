@@ -23,8 +23,8 @@ RRF_K = 60
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 
 
-class SpecCorpus(Protocol):
-    def current_spec_chunks(self) -> list[Chunk]: ...
+class HybridCorpus(Protocol):
+    def current_chunks(self, kind: ChunkKind) -> list[Chunk]: ...
 
 
 class Embeddings(Protocol):
@@ -97,9 +97,9 @@ class TEIEmbeddings:
 
 
 class HybridRetriever:
-    """Fuse the existing lexical ranking with cosine-ranked spec chunks."""
+    """Fuse lexical ranking with cosine-ranked specification or approved case chunks."""
 
-    def __init__(self, lexical: Retriever, corpus: SpecCorpus, embeddings: Embeddings):
+    def __init__(self, lexical: Retriever, corpus: HybridCorpus, embeddings: Embeddings):
         self._lexical = lexical
         self._corpus = corpus
         self._embeddings = embeddings
@@ -160,22 +160,22 @@ class HybridRetriever:
         kinds = as_kinds(kind)
         forwarded_kind = kind if kind is None or isinstance(kind, ChunkKind) else kinds
         lexical = self.search_lexical(query, k=k, kind=forwarded_kind, filters=filters)
-        if kinds != (ChunkKind.SPEC,) or k <= 0:
+        if kinds not in {(ChunkKind.SPEC,), (ChunkKind.TEST_CASE,)} or k <= 0:
             return lexical
         selected = check_filters(filters)
         chunks = [
-            chunk for chunk in self._corpus.current_spec_chunks()
+            chunk for chunk in self._corpus.current_chunks(kinds[0])
             if all(str(getattr(chunk, name)) == value for name, value in selected.items())
         ]
         if not chunks:
             if lexical:
-                raise ValueError("The specification index changed during retrieval.")
+                raise ValueError("The search index changed during retrieval.")
             return []
         by_id = {chunk.id: chunk for chunk in chunks}
         for passage in lexical:
             current = by_id.get(passage.chunk.id)
             if current is None or current.text != passage.chunk.text:
-                raise ValueError("The specification index changed during retrieval.")
+                raise ValueError("The search index changed during retrieval.")
 
         vectors = self._document_vectors(chunks)
         refuse_held_out("query", query)

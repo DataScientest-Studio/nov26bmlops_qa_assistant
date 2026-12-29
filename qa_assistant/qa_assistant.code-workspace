@@ -3,5 +3,10 @@
     {
       "path": "."
     }
-  ]
+  ],
+  "extensions": {
+    "recommendations": [
+      "mermaidchart.vscode-mermaid-chart"
+    ]
+  }
 }
