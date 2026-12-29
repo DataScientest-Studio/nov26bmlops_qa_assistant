@@ -936,7 +936,8 @@ reviews rather than automatically restoring it.
 
 `make tests` starts the auth and assistant services and stops them after a
 successful run, including if they were already running. A failing run may leave
-them running.
+them running. The test container mounts the TaxiFare specification, tests and
+source files read-only from the repository checkout.
 
 `make up` and `make rebuild` display URLs after Compose starts the services;
 this does not verify that every model request will succeed. TEI and Redis are

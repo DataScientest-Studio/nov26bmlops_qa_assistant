@@ -1,12 +1,16 @@
 FROM python:3.13-slim
 
-WORKDIR /app
+WORKDIR /workspace/qa_assistant
 
 RUN pip install --no-cache-dir uv
 
-COPY pyproject.toml uv.lock README.QA_ASSISTANT.md ./
+COPY pyproject.toml uv.lock README.QA_ASSISTANT.md docker-compose.yml .env.example ./
 COPY backend ./backend
 COPY frontend ./frontend
+COPY litellm ./litellm
+COPY monitoring ./monitoring
+COPY scripts ./scripts
+COPY docs/data ./docs/data
 COPY tests ./tests
 
 RUN uv sync

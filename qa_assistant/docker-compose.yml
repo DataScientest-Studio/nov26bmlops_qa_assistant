@@ -395,6 +395,10 @@ services:
       RUN_LLM_CONTAINER_TESTS: "${RUN_LLM_CONTAINER_TESTS:-false}"
       AUTH_URL: "http://auth:8001"
       API_URL: "http://assistant:8000"
+    volumes:
+      - ../docs/FUNCTIONAL_SPEC.md:/workspace/docs/FUNCTIONAL_SPEC.md:ro
+      - ../tests:/workspace/tests:ro
+      - ../services:/workspace/services:ro
     networks:
       - app_network
 
