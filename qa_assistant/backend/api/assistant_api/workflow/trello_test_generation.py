@@ -607,12 +607,14 @@ class TrelloTestGeneration:
         try:
             try:
                 validate_criterion_tests(result, batch, require_tests=False, case_ids=case_ids)
-            except (MissingGeneratedNames, InvalidGeneratedTestShape) as exc:
+            except WorkflowError as exc:
                 if isinstance(exc, MissingGeneratedNames) and exc.names == {"pytest"}:
                     result = result.model_copy(
                         update={"imports": [*result.imports, "import pytest"]}
                     )
                 else:
+                    # One correction. Nothing has run, and the new answer passes the
+                    # same checks.
                     feedback = {"problems_to_fix": [str(exc)]}
                     try:
                         repair_request = request(

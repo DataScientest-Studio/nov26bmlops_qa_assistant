@@ -481,7 +481,7 @@ def test_large_invalid_answer_is_regenerated_without_exceeding_request_budget(se
     assert _payload_size(writer.calls[1]) <= REQUEST_PAYLOAD_BYTES
 
 
-def test_forbidden_operations_are_not_retried_or_published(setup):
+def test_forbidden_operations_get_one_correction_and_are_never_published(setup):
     setup.writer.result = GeneratedCriterionTests(
         imports=[],
         tests=[{"criterion_id": "AC-107-1", "case_id": "TC-01",
@@ -489,10 +489,11 @@ def test_forbidden_operations_are_not_retried_or_published(setup):
         left_out=[],
     )
     assert setup.automation.handle(setup.event) == "failed"
-    # One call per criterion: the refused answer is not asked for again.
+    # The first answer and one correction per criterion, then nothing more.
     assert [c["acceptance_criteria"][0]["criterion_id"] for c in setup.writer.calls] == [
-        "AC-107-1", "AC-107-2",
+        "AC-107-1", "AC-107-1", "AC-107-2", "AC-107-2",
     ]
+    assert "'exec'" in setup.writer.calls[1]["problems_to_fix"][0]
     assert not setup.pulls.published
 
 
@@ -832,3 +833,29 @@ def test_bare_module_names_become_import_statements():
 def test_a_bare_name_still_passes_the_filter(entry):
     with pytest.raises(WorkflowError):
         validate_criterion_tests(_listed(["pytest", entry]), [{"criterion_id": "AC-1-1"}])
+
+
+def test_refused_code_is_corrected_once_and_checked_again(setup):
+    refused = GeneratedCriterionTests(
+        imports=["import pytest"],
+        tests=[{"criterion_id": "AC-107-1", "case_id": "TC-01",
+                "code": "def test_value():\n    exec('pass')\n"}],
+        left_out=[],
+    )
+    answers = [refused, refused.model_copy(update={"tests": [
+        refused.tests[0].model_copy(update={"code": TEST_CODE.strip()})
+    ]})]
+    write = setup.writer.write
+
+    def corrected(data):
+        setup.writer.result = answers.pop(0) if answers else GeneratedCriterionTests(
+            imports=[], tests=[],
+            left_out=[{"criterion_id": "AC-107-2", "reason": "Not testable here."}],
+        )
+        return write(data)
+
+    setup.writer.write = corrected
+
+    assert setup.automation.handle(setup.event) == "tests_ready"
+    content = "".join(setup.pulls.published[0]["files"].values())
+    assert "exec" not in content and "test_month_outside_range_is_rejected" in content
