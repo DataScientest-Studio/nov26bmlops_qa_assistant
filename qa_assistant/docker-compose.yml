@@ -7,6 +7,7 @@ services:
       - "127.0.0.1:7700:7700"
     environment:
       MEILI_MASTER_KEY: "${MEILI_KEY:?Set MEILI_KEY in .env (see .env.example)}"
+      MEILI_EXPERIMENTAL_ENABLE_METRICS: "true"
     volumes:
       - meili_data:/meili_data
     networks:
@@ -30,8 +31,12 @@ services:
       MEILI_KEY: "${MEILI_KEY:?Set MEILI_KEY in .env (see .env.example)}"
       EMBED_DIM: "${EMBED_DIM:-384}"
       MEILI_INDEX: "${MEILI_INDEX:-qa_rag}"
+      METRICS_KEY_FILE: "/meili-metrics/key"
     volumes:
       - ./scripts/meili-init.sh:/meili-init.sh:ro
+      - meili_metrics_key:/meili-metrics
+    # The new volume is owned by root.
+    user: "0"
     command: ["/bin/sh", "/meili-init.sh"]
     networks:
       - app_network
@@ -271,10 +276,65 @@ services:
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
+      - meili_metrics_key:/meili-metrics:ro
     ports:
       - "127.0.0.1:9090:9090"
     networks:
       - app_network
+    restart: unless-stopped
+
+  grafana:
+    profiles:
+      - monitoring
+    image: grafana/grafana:13.4.1
+    # Refuse to start with Grafana's default password. A `:?` check would also
+    # break `make up`, because Compose interpolates inactive profiles.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        [ -n "$$GF_SECURITY_ADMIN_PASSWORD" ] ||
+        { echo "Set GRAFANA_ADMIN_PASSWORD in .env (see .env.example)" >&2; exit 1; };
+        exec /run.sh
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/etc/grafana/dashboards/qa-assistant.json"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      - app_network
+    restart: on-failure:3
+
+  cadvisor:
+    profiles:
+      - monitoring
+    image: ghcr.io/google/cadvisor:0.62.0
+    command:
+      - --docker_only=true
+      - --enable_metrics=cpu,memory,network
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.project,com.docker.compose.service
+      - --housekeeping_interval=15s
+    # The sockets give control of Docker, even read-only, so no port is published.
+    # The host root is deliberately not mounted.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /run/containerd/containerd.sock:/run/containerd/containerd.sock:ro
+      - /sys:/sys:ro
+    networks:
+      - app_network
+    restart: unless-stopped
 
   tests:
     profiles:
@@ -307,3 +367,5 @@ volumes:
   tei_model_cache:
   local_llm_cache:
   prometheus_data:
+  meili_metrics_key:
+  grafana_data:

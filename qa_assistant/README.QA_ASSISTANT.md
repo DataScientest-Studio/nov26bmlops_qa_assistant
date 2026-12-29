@@ -57,7 +57,7 @@ qa_assistant/
 │   ├── Dockerfile.streamlit
 │   └── requirements.txt
 ├── litellm/config.yaml
-├── monitoring/prometheus.yml
+├── monitoring/                   # Prometheus config, Grafana dashboards and alerts
 ├── scripts/meili-init.sh
 ├── tests/                       # Assistant tests
 ├── docker-compose.yml
@@ -931,7 +931,7 @@ reviews rather than automatically restoring it.
 | `make tests`        | Build and run the test suite, then stop the auth and assistant services on success. |
 | `make requirements` | Resolve dependencies and regenerate service requirements files.                     |
 | `make demo`         | Run the simulated ticket review demo locally.                                       |
-| `make monitoring`   | Start Prometheus.                                                                   |
+| `make monitoring`   | Start Grafana, Prometheus and cAdvisor.                                             |
 
 `make tests` starts the auth and assistant services and stops them after a
 successful run, including if they were already running. A failing run may leave
@@ -1085,15 +1085,45 @@ requested model name.
 
 ### Optional monitoring
 
-Start the application with `make up`, then start Prometheus with
-`docker compose --profile monitoring up -d prometheus`.
-Its UI is available at [http://localhost:9090](http://localhost:9090), bound
-only to localhost. Its data is retained in the `prometheus_data` volume.
-Prometheus scrapes the assistant at `/metrics`, which is unauthenticated and
-contains aggregate counts. HTTP request metrics and completed review outcomes
-are recorded, as are LLM calls and available token usage. Set both
-`LLM_INPUT_COST_PER_MTOK` and `LLM_OUTPUT_COST_PER_MTOK` to estimate model
-costs. The authentication service is not currently monitored.
+Set `GRAFANA_ADMIN_PASSWORD` in `.env`, start the application with `make up`,
+then run `make monitoring`. It starts Grafana, Prometheus and cAdvisor:
+
+| UI         | Address                                        | Login                                |
+| ---------- | ---------------------------------------------- | ------------------------------------ |
+| Grafana    | [http://localhost:3000](http://localhost:3000) | `admin` and `GRAFANA_ADMIN_PASSWORD` |
+| Prometheus | [http://localhost:9090](http://localhost:9090) | none                                 |
+
+Both are bound only to localhost. The password is applied when the
+`grafana_data` volume is first created; change it later in Grafana.
+
+Grafana loads its data source, dashboards and alert rules from
+[`monitoring/grafana/`](monitoring/grafana/):
+
+- **QA Assistant**: HTTP requests and latency, LLM calls, duration, tokens,
+  cost and fallbacks, reviews and RAG searches.
+- **Infrastructure**: scrape targets, container CPU and memory, TEI and
+  Meilisearch.
+- **Alerts**: assistant API down, HTTP 5xx ratio above 5%, LLM error ratio above
+  20%, p95 LLM duration above 30 seconds, estimated LLM cost above 1 USD in 24
+  hours, and Meilisearch or TEI going down. Alerts appear under **Alerting** in
+  Grafana; no notifications are sent.
+
+To edit a dashboard or rule, change its file and restart Grafana
+(`docker compose --profile monitoring restart grafana`).
+
+Prometheus scrapes the assistant, Meilisearch, TEI and cAdvisor. The Meilisearch
+and TEI targets are down until `make rag-up` has run, and run it again after
+upgrading from a version without monitoring: it enables Meilisearch's
+experimental metrics and creates a key that can only read them.
+
+cAdvisor mounts the Docker and containerd sockets, which give control of Docker.
+It publishes no port, but skip `make monitoring` on a shared host.
+
+The assistant's `/metrics` is unauthenticated and contains aggregate counts.
+HTTP request metrics and completed review outcomes are recorded, as are LLM
+calls and available token usage. Set both `LLM_INPUT_COST_PER_MTOK` and
+`LLM_OUTPUT_COST_PER_MTOK` to estimate model costs. The authentication service
+is not currently monitored.
 RAG retrieval metrics track individual searches by kind and outcome
 (`success`, `empty`, `error`), search latency and the number of returned
 passages. The Monitoring page shows process totals and a per-kind breakdown.

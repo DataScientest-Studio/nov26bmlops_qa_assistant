@@ -39,6 +39,8 @@ flowchart LR
         LOCAL["Local model - optional"]
         LANGSMITH["LangSmith - optional"]
         PROM["Prometheus - optional"]
+        GRAFANA["Grafana - optional"]
+        CADVISOR["cAdvisor - optional"]
     end
 
     USER --> UI
@@ -70,6 +72,10 @@ flowchart LR
     LITELLM --> LOCAL
     LITELLM -.->|Optional tracing| LANGSMITH
     PROM -.->|Scrape metrics| API
+    PROM -.->|Scrape metrics| MEILI
+    PROM -.->|Scrape metrics| TEI
+    PROM -.->|Scrape container metrics| CADVISOR
+    GRAFANA -.->|Query metrics| PROM
 
     GITHUB -->|Push or PR| CI
     WORK -->|Start ticket test run, read result| CI

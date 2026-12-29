@@ -15,8 +15,9 @@ define show_urls
 		'   Authentication:   http://localhost:8001/docs' \
 		'   LiteLLM:          http://localhost:4000' \
 		'   Meilisearch:      http://localhost:7700 (only after make rag-up)' \
+		'   Grafana:          http://localhost:3000 (optional; start with make monitoring)' \
 		'   Prometheus:       http://localhost:9090 (optional; start with make monitoring)' \
-		'   LiteLLM and Meilisearch listen on localhost only.' \
+		'   LiteLLM, Meilisearch and monitoring listen on localhost only.' \
 		'   TEI and Redis are available only inside the Docker network.'
 endef
 
@@ -29,6 +30,7 @@ help:
 		'   make eval-hybrid   Compare lexical and TEI hybrid retrieval on the dev set' \
 		'   make eval-local-llm  Evaluate the local Qwen model on a dev ticket' \
 		'   make flush-test-cases  Clear manual test cases from SQLite and Meilisearch' \
+		'   make monitoring    Start Grafana, Prometheus and cAdvisor' \
 		'   make down          Stop services (keep volumes)' \
 		'   make build         Build service images' \
 		'   make rebuild       Stop, build, and start services' \
@@ -111,9 +113,10 @@ logs:
 	@echo "📄 Following service logs..."
 	docker compose logs -f --tail=50
 
-# Prometheus on http://localhost:9090, scraping the assistant API.
+# Grafana dashboards and alerts on http://localhost:3000, backed by Prometheus.
 monitoring:
-	docker compose --profile monitoring up -d prometheus
+	docker compose --profile monitoring up -d prometheus grafana cadvisor
+	@echo "Grafana:    http://localhost:3000 (user admin, GRAFANA_ADMIN_PASSWORD)"
 	@echo "Prometheus: http://localhost:9090"
 
 # Simulated review of TX-101, TX-109 and TX-999; no service or model needed.

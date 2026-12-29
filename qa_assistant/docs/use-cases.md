@@ -83,7 +83,7 @@ Sources: [pytest generation workflow](../backend/api/assistant_api/workflow/trel
 | UC-30 | Synchronize completed tickets | Done tickets from enabled GitHub and Trello integrations are synchronized; invalid tickets are excluded. |
 | UC-31 | Retrieve context | Reviews and test generation retrieve relevant indexed context using lexical or, when configured, hybrid retrieval. |
 | UC-32 | Manage documents | A maintainer adds, edits, or deletes documents; revisions and audit records are retained. |
-| UC-33 | Monitor the system | Users inspect the Monitoring page; optional Prometheus collects assistant metrics. |
+| UC-33 | Monitor the system | Users inspect the Monitoring page; optional Grafana shows dashboards and alerts from Prometheus metrics. |
 | UC-34 | Evaluate retrieval | Retrieval evaluation runs locally or through the GitHub Actions evaluation workflow. |
 | UC-35 | Fall back to another model | When configured, LiteLLM can use a fallback model; the assistant records available usage and fallback metrics. |
 

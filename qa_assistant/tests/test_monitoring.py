@@ -1,6 +1,9 @@
 import json
+import re
+from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
@@ -244,3 +247,31 @@ def test_existing_assistant_endpoints_report_model_usage(monkeypatch):
     assert response.status_code == 200
     assert after["calls"] == before["calls"] + 1
     assert after["input_tokens"] == before["input_tokens"] + 1000
+
+
+def test_grafana_queries_only_use_exported_metrics():
+    grafana = Path(__file__).resolve().parents[1] / "monitoring" / "grafana"
+    expressions = [
+        target["expr"]
+        for path in (grafana / "dashboards").glob("*.json")
+        for panel in json.loads(path.read_text())["panels"]
+        for target in panel["targets"]
+    ]
+    rules = yaml.safe_load((grafana / "provisioning/alerting/rules.yml").read_text())
+    expressions += [
+        query["model"]["expr"]
+        for group in rules["groups"]
+        for rule in group["rules"]
+        for query in rule["data"]
+        if "expr" in query["model"]
+    ]
+    suffixes = {"counter": ("_total",), "histogram": ("_bucket", "_sum", "_count")}
+    exported = {
+        family.name + suffix
+        for family in Metrics().registry.collect()
+        for suffix in suffixes[family.type]
+    }
+    used = {name for expr in expressions for name in re.findall(r"\bqa_\w+", expr)}
+
+    assert used
+    assert used <= exported
