@@ -4,6 +4,10 @@ import logging
 import uuid
 from collections.abc import Callable
 from pathlib import Path
+from typing import Literal
+
+import requests
+from meilisearch.errors import MeilisearchError
 
 from backend.adapters.catalog.tickets import CatalogueError, CatalogueTicketSource
 from backend.api.assistant_api.core.sources import SourceError, SourceReader
@@ -12,6 +16,7 @@ from backend.api.assistant_api.domain.models import (
     CriterionResult,
     InspectedScope,
     Report,
+    RelatedDoneTicket,
     RetrievedPassage,
     Review,
     ReviewStatus,
@@ -19,7 +24,9 @@ from backend.api.assistant_api.domain.models import (
     Ticket,
     TicketAssessment,
 )
+from backend.api.assistant_api.rag.chunking import MAX_CHARS as SPEC_EXCERPT_CHARS
 from backend.api.assistant_api.rag.hybrid import TEIError
+from backend.api.assistant_api.rag.index import IndexingError
 from backend.api.assistant_api.rag.models import (
     ChunkKind,
     LexicalFallbackRetriever,
@@ -33,7 +40,7 @@ from backend.api.assistant_api.store.documents import (
 )
 from backend.api.assistant_api.store.reviews import ReviewStore
 from backend.api.assistant_api.workflow.ambiguity import clarification_question
-from backend.api.assistant_api.workflow.assessment import Assessor, apply_assessment
+from backend.api.assistant_api.workflow.assessment import AssessmentValidationError, Assessor, apply_assessment
 from backend.api.assistant_api.workflow.inventory import collect_tests
 from backend.api.assistant_api.workflow.spec import split_sections
 
@@ -66,9 +73,14 @@ class ReviewService:
         on_finished: Callable[[ReviewStatus], None] = lambda status: None,
         retriever: Retriever | None = None,
         assessor: Assessor | None = None,
+        github_done_enabled: bool = True,
+        trello_done_enabled: bool = True,
+        ticket_review_prompt_version: Literal["v1", "v2", "v3"] | None = None,
     ):
         self._retriever = retriever
         self._assessor = assessor
+        self._ticket_review_prompt_version = ticket_review_prompt_version
+        self._done_enabled = {"github": github_done_enabled, "trello": trello_done_enabled}
         self._tickets = tickets
         self._reviews = reviews
         self._documents = documents
@@ -85,11 +97,16 @@ class ReviewService:
         requested_by: str,
         issue_number: int | None = None,
         idempotency_key: str | None = None,
+        *,
+        ticket: Ticket | None = None,
+        source_platform: Literal["github", "trello"] = "github",
     ) -> tuple[Review, bool]:
         """Run early processing once per idempotency key.
         A review interrupted before reaching a resting state is resumed when the
         same request is sent again.
         """
+        if ticket is not None and ticket.id != ticket_id:
+            raise ValueError("Ticket ID does not match review request")
         review, created = self._reviews.create(
             self._new_id(),
             ticket_id,
@@ -110,7 +127,7 @@ class ReviewService:
             )
 
         try:
-            status, reason, report = self._process(ticket_id, issue_number)
+            status, reason, report = self._process(ticket_id, issue_number, ticket, source_platform)
         except Blocked as exc:
             status, reason = ReviewStatus.BLOCKED, str(exc)
             report = self._blocked_report(ticket_id, issue_number, reason)
@@ -127,12 +144,14 @@ class ReviewService:
         return self._reviews.get(review.id), created
 
     def _process(
-        self, ticket_id: str, issue_number: int | None
+        self, ticket_id: str, issue_number: int | None, ticket: Ticket | None = None,
+        source_platform: Literal["github", "trello"] = "github",
     ) -> tuple[ReviewStatus, str, Report]:
-        try:
-            ticket = self._tickets.get(ticket_id)
-        except CatalogueError as exc:
-            raise Blocked(f"The ticket catalogue cannot be read: {exc}") from exc
+        if ticket is None:
+            try:
+                ticket = self._tickets.get(ticket_id)
+            except CatalogueError as exc:
+                raise Blocked(f"The ticket catalogue cannot be read: {exc}") from exc
         if ticket is None:
             raise Blocked(
                 f"Ticket {ticket_id} is not in the ticket catalogue. Check the identifier, "
@@ -157,9 +176,11 @@ class ReviewService:
             for item in ticket.acceptance_criteria
         ]
         criteria = self._retrieve(ticket, criteria, notes)
+        related_tickets: list[RelatedDoneTicket] = []
         assessment = None
         if self._assessor is not None:
-            assessment = self._assess(ticket, criteria, spec_hash, notes)
+            related_tickets = self._related_done_tickets(ticket, notes, source_platform)
+            assessment = self._assess(ticket, criteria, spec_hash, notes, related_tickets)
         questions = sum(1 for item in criteria if item.question)
         findings = len(assessment.findings) if assessment else 0
         count = sum(len(file.tests) for file in test_files)
@@ -186,6 +207,8 @@ class ReviewService:
             summary=summary,
             criteria=criteria,
             ticket_assessment=assessment,
+            ticket_review_prompt_version=self._ticket_review_prompt_version if assessment else None,
+            related_done_tickets=related_tickets,
             citations=citations,
             scope=InspectedScope(
                 sut_revision=self._sut_revision, test_files=test_files
@@ -200,42 +223,52 @@ class ReviewService:
         criteria: list[CriterionResult],
         spec_hash: str,
         notes: list[str],
+        related_tickets: list[RelatedDoneTicket],
     ) -> TicketAssessment:
         assert self._assessor is not None
         spec: list[RetrievedPassage] = []
-        seen: set[tuple[str | None, int | None]] = set()
+        seen: set[str | tuple[str | None, int | None]] = set()
         stale = False
         for item in criteria:
             for passage in item.retrieved_spec:
                 if passage.source != SPEC_SOURCE or passage.content_hash != spec_hash:
                     stale = True
                     continue
-                key = (passage.section, passage.line)
+                key = passage.chunk_id or (passage.section, passage.line)
                 if key not in seen:
                     seen.add(key)
                     spec.append(passage)
         if stale:
             notes.append("Stale specification passages were excluded; re-run ingestion.")
+        if any(passage.truncated for passage in spec):
+            notes.append("Some retrieved specification passages were truncated; comparison is incomplete.")
         if not spec and ticket.spec_sections:
             notes.append("No current specification passages were retrieved; comparison is incomplete.")
         try:
-            assessment = apply_assessment(self._assessor.assess(ticket, spec), ticket, spec)
+            assessment = apply_assessment(
+                self._assessor.assess(ticket, spec, related_tickets=related_tickets), ticket, spec
+            )
         except Exception as first_exc:
+            validation_code = first_exc.code if isinstance(first_exc, AssessmentValidationError) else None
             logger.warning(
-                "review_assessment_failed attempt=1 error_type=%s",
-                type(first_exc).__name__,
+                "review_assessment_failed attempt=1 error_type=%s validation_code=%s",
+                type(first_exc).__name__, validation_code.value if validation_code else "unknown",
             )
             notes.append("The first model assessment attempt failed; a retry was performed.")
             try:
                 assessment = apply_assessment(
-                    self._assessor.assess(ticket, spec, bypass_cache=True),
+                    self._assessor.assess(
+                        ticket, spec, related_tickets=related_tickets, bypass_cache=True,
+                        validation_code=validation_code,
+                    ),
                     ticket,
                     spec,
                 )
             except Exception as retry_exc:
+                retry_code = retry_exc.code if isinstance(retry_exc, AssessmentValidationError) else None
                 logger.warning(
-                    "review_assessment_failed attempt=2 error_type=%s",
-                    type(retry_exc).__name__,
+                    "review_assessment_failed attempt=2 error_type=%s validation_code=%s",
+                    type(retry_exc).__name__, retry_code.value if retry_code else "unknown",
                 )
                 raise Blocked("Model assessment failed; see the service log.") from retry_exc
         notes.append(
@@ -243,6 +276,37 @@ class ReviewService:
             "human review is required."
         )
         return assessment
+
+    def _related_done_tickets(
+        self, ticket: Ticket, notes: list[str], platform: Literal["github", "trello"] = "github"
+    ) -> list[RelatedDoneTicket]:
+        if self._retriever is None or not self._done_enabled[platform]:
+            return []
+        query = " ".join([ticket.title, ticket.story, *(criterion.text for criterion in ticket.acceptance_criteria)])
+        try:
+            passages = self._retriever.search(
+                query, k=10, kind=ChunkKind.STORY, filters={"ticket_platform": platform}
+            )
+        except (TEIError, IndexingError, MeilisearchError, requests.RequestException, OSError, ValueError) as exc:
+            logger.warning("related_ticket_retrieval_failed error_type=%s", type(exc).__name__)
+            notes.append("Completed ticket retrieval is unavailable; no historical context was attached.")
+            return []
+        related = [
+            RelatedDoneTicket(
+                ticket_id=passage.chunk.ticket_id,
+                issue_url=passage.chunk.issue_url,
+                content_hash=passage.chunk.content_hash,
+                excerpt=passage.chunk.text[:EXCERPT_CHARS],
+                truncated=len(passage.chunk.text) > EXCERPT_CHARS,
+            )
+            for passage in passages
+            if passage.chunk.ticket_id
+            and passage.chunk.issue_url
+            and passage.chunk.ticket_id != ticket.id
+        ][:3]
+        if related:
+            notes.append("Related completed tickets are historical context, not authoritative requirements.")
+        return related
 
     def _retrieve(
         self, ticket: Ticket, criteria: list[CriterionResult], notes: list[str]
@@ -331,6 +395,7 @@ class ReviewService:
     @staticmethod
     def _passage(passage: Passage) -> RetrievedPassage:
         chunk = passage.chunk
+        limit = SPEC_EXCERPT_CHARS if chunk.kind == ChunkKind.SPEC else EXCERPT_CHARS
         return RetrievedPassage(
             kind=chunk.kind.value,
             chunk_id=chunk.id,
@@ -343,8 +408,8 @@ class ReviewService:
             line=chunk.line,
             end_line=chunk.end_line,
             heading=chunk.heading,
-            excerpt=chunk.text[:EXCERPT_CHARS],
-            truncated=len(chunk.text) > EXCERPT_CHARS,
+            excerpt=chunk.text[:limit],
+            truncated=len(chunk.text) > limit,
             score=passage.score,
         )
 

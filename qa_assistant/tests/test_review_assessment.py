@@ -1,21 +1,29 @@
 import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
 from langchain_openai import ChatOpenAI
 
+from backend.adapters.github.issues import GitHubIssue, GitHubIssueAdapter
 from backend.api.assistant_api.agents.ticket_review_agent import LLMAssessor
 from backend.api.assistant_api.core.config import Settings
 from backend.api.assistant_api.core.schemas import Assessment, Finding
 from backend.api.assistant_api.domain.models import (
     CoverageStatus,
     RetrievedPassage,
+    RelatedDoneTicket,
     ReviewStatus,
     Ticket,
 )
+from backend.api.assistant_api.rag.github_done import sync_done_issues
 from backend.api.assistant_api.rag.models import Chunk, ChunkKind, Passage
+from backend.api.assistant_api.store.database import Database
 from backend.api.assistant_api.store.documents import HeldOutDocument, content_hash
 from backend.api.assistant_api.workflow.factory import build_services
+from backend.api.assistant_api.workflow.assessment import AssessmentValidationCode
 from backend.api.assistant_api.workflow.service import SPEC_SOURCE
 from test_rag_ingest import Setup
 
@@ -23,13 +31,17 @@ from test_rag_ingest import Setup
 class FakeAssessor:
     def __init__(self, findings=(), error=None):
         self.calls = []
+        self.related_calls = []
         self.cache_bypass = []
+        self.validation_codes = []
         self.findings = list(findings)
         self.error = error
 
-    def assess(self, ticket, spec, *, bypass_cache=False):
+    def assess(self, ticket, spec, *, related_tickets=None, bypass_cache=False, validation_code=None):
         self.calls.append((ticket, spec))
+        self.related_calls.append(related_tickets)
         self.cache_bypass.append(bypass_cache)
+        self.validation_codes.append(validation_code)
         if self.error:
             raise self.error
         return Assessment(summary="Review required.", findings=self.findings)
@@ -74,15 +86,66 @@ def test_findings_are_cited_and_trigger_clarification(setup):
     assert all(c.status == CoverageStatus.UNCERTAIN for c in review.report.criteria)
 
 
-def test_invalid_first_assessment_is_retried(setup):
+def test_review_uses_related_done_ticket_as_non_spec_context(setup):
+    setup.settings.github_enabled = True
+    issue = GitHubIssue.model_validate({
+        "id": "I_done", "number": 42, "title": "TX-99: Basket limits",
+        "body": (
+            "### Story\nAs a client I want a basket.\n"
+            "### Acceptance criteria\n- [ ] AC-99-1: A basket holds 5 items.\n"
+            "### Reference\n- [§1.1](https://example.test/spec)\n"
+        ),
+        "url": "https://example.test/issues/42", "state": "CLOSED",
+        "repository": {"nameWithOwner": "example/repo"},
+    })
+    adapter = Mock(spec=GitHubIssueAdapter)
+    adapter.get_done_project_issues.return_value = [issue]
+    sync_done_issues(setup.index, Database(setup.settings.database_path), adapter, "field")
+    assessor = FakeAssessor()
+
+    review = run_review(setup, assessor)
+
+    assert [item.ticket_id for item in assessor.related_calls[0]] == ["TX-99"]
+    assert review.report.related_done_tickets[0].issue_url == issue.url
+    assert all(item.kind == "spec" for item in assessor.calls[0][1])
+
+
+def test_review_uses_supplied_github_ticket_instead_of_catalogue(setup):
+    assessor = FakeAssessor()
+    services = build_services(setup.settings, retriever=setup.retriever, assessor=assessor)
+    ticket = Ticket(
+        id="TX-1",
+        title="GitHub issue title",
+        story="The GitHub issue story.",
+        module="",
+        priority="",
+        status="Backlog",
+        acceptance_criteria=[],
+        spec_sections=[],
+    )
+    review, _ = services.reviews.request_review("TX-1", "github-webhook", 42, "delivery", ticket=ticket)
+
+    assert review.report.title == "GitHub issue title"
+    assert assessor.calls[0][0] == ticket
+    assert review.issue_number == 42
+    repeated, created = services.reviews.request_review("TX-1", "github-webhook", 42, "delivery", ticket=ticket)
+    assert repeated.id == review.id and not created
+    assert len(assessor.calls) == 1
+    with pytest.raises(ValueError, match="does not match"):
+        services.reviews.request_review("TX-2", "github-webhook", ticket=ticket)
+
+
+def test_invalid_first_assessment_is_retried(setup, caplog):
     class RetryAssessor:
         def __init__(self):
             self.calls = 0
             self.cache_bypass = []
+            self.validation_codes = []
 
-        def assess(self, ticket, spec, *, bypass_cache=False):
+        def assess(self, ticket, spec, *, related_tickets=None, bypass_cache=False, validation_code=None):
             self.calls += 1
             self.cache_bypass.append(bypass_cache)
+            self.validation_codes.append(validation_code)
             if self.calls == 1:
                 return Assessment(
                     summary="Invalid first response.",
@@ -96,8 +159,142 @@ def test_invalid_first_assessment_is_retried(setup):
     assert review.status == ReviewStatus.AWAITING_CLARIFICATION
     assert assessor.calls == 2
     assert assessor.cache_bypass == [False, True]
+    assert assessor.validation_codes == [None, AssessmentValidationCode.INVALID_SPEC_INDICES]
+    assert "validation_code=invalid_spec_indices" in caplog.text
     assert review.report.ticket_assessment.summary == "Valid retry."
     assert any("retry was performed" in note for note in review.report.notes)
+
+
+def test_invalid_citation_retry_receives_valid_indices_and_feedback(setup, monkeypatch):
+    seen = []
+    digest = content_hash((setup.settings.sut_path / SPEC_SOURCE).read_text(encoding="utf-8"))
+
+    class Retriever:
+        def search(self, query, *, k=5, kind=None, filters=None):
+            if kind != ChunkKind.SPEC:
+                return []
+            return [
+                Passage(chunk=Chunk(
+                    key=str(index), kind=ChunkKind.SPEC, source=SPEC_SOURCE,
+                    version="1", content_hash=digest, section=str(index + 1),
+                    line=index + 1, text=f"Specification {index}",
+                ))
+                for index in range(3)
+            ]
+
+    class Agent:
+        def invoke(self, messages):
+            seen.append(json.loads(messages["messages"][0].content))
+            indices = [0, 4] if len(seen) == 1 else [0, 2]
+            return {"structured_response": Assessment(summary="Review", findings=[finding(spec_indices=indices)])}
+
+    monkeypatch.setattr("backend.api.assistant_api.agents.ticket_review_agent.create_agent", lambda **_: Agent())
+    assessor = LLMAssessor(model=Mock(), retry_model=Mock())
+    services = build_services(setup.settings, retriever=Retriever(), assessor=assessor)
+
+    review, _ = services.reviews.request_review("TX-1", "alice")
+
+    assert review.status == ReviewStatus.AWAITING_CLARIFICATION
+    assert len(seen) == 2
+    assert seen[0]["valid_spec_indices"] == [0, 1, 2]
+    assert [item["index"] for item in seen[0]["spec"]] == [0, 1, 2]
+    assert "validation_feedback" not in seen[0]
+    assert seen[1]["validation_feedback"] == "invalid_spec_indices"
+    assert review.report.ticket_assessment.findings[0].spec_indices == [0, 2]
+
+
+def test_no_spec_passages_produces_an_empty_valid_index_list(monkeypatch):
+    seen = []
+
+    class Agent:
+        def invoke(self, messages):
+            seen.append(json.loads(messages["messages"][0].content))
+            return {"structured_response": Assessment(summary="Review", findings=[])}
+
+    monkeypatch.setattr("backend.api.assistant_api.agents.ticket_review_agent.create_agent", lambda **_: Agent())
+    ticket = Ticket(id="TX-1", title="Example", story="Story", module="", priority="", status="open", acceptance_criteria=[])
+    LLMAssessor(model=Mock()).assess(ticket, [])
+
+    assert seen[0]["spec"] == []
+    assert seen[0]["valid_spec_indices"] == []
+
+
+def test_review_model_receives_complete_spec_section_over_800_characters(setup, monkeypatch):
+    seen = []
+    section = "### 1.1 Limits\n\n" + "Basket items. " * 75 + "\nFinal requirement: keep the champion."
+    setup.write("docs/FUNCTIONAL_SPEC.md", "# Spec\n\n## 1. Basket\n\n" + section + "\n")
+    assert not setup.ingestor.run().errors
+
+    class Agent:
+        def invoke(self, messages):
+            seen.append(json.loads(messages["messages"][0].content))
+            return {"structured_response": Assessment(summary="Review required.", findings=[])}
+
+    monkeypatch.setattr("backend.api.assistant_api.agents.ticket_review_agent.create_agent", lambda **_: Agent())
+    services = build_services(setup.settings, retriever=setup.retriever, assessor=LLMAssessor(Mock()))
+    review, _ = services.reviews.request_review("TX-1", "alice")
+
+    passage = next(item for item in seen[0]["spec"] if item["section"] == "1.1")
+    assert len(section) > 800
+    assert passage["text"] == section
+    assert passage["truncated"] is False
+    assert review.status == ReviewStatus.AWAITING_ASSESSMENT
+
+
+def test_oversized_spec_is_marked_in_payload_and_review_notes(setup, monkeypatch):
+    seen = []
+    section = "### 1.1 Limits\n\n" + "Basket items. " * 260 + "Final requirement."
+    setup.write("docs/FUNCTIONAL_SPEC.md", "# Spec\n\n## 1. Basket\n\n" + section + "\n")
+    assert not setup.ingestor.run().errors
+
+    class Agent:
+        def invoke(self, messages):
+            seen.append(json.loads(messages["messages"][0].content))
+            return {"structured_response": Assessment(summary="Review required.", findings=[])}
+
+    monkeypatch.setattr("backend.api.assistant_api.agents.ticket_review_agent.create_agent", lambda **_: Agent())
+    services = build_services(setup.settings, retriever=setup.retriever, assessor=LLMAssessor(Mock()))
+    review, _ = services.reviews.request_review("TX-1", "alice")
+
+    passage = next(item for item in seen[0]["spec"] if item["section"] == "1.1")
+    assert len(passage["text"]) == 3000
+    assert passage["truncated"] is True
+    assert any("specification passages were truncated" in note for note in review.report.notes)
+
+
+def test_distinct_retrieved_chunks_of_a_section_reach_the_model(setup, monkeypatch):
+    seen = []
+    section = (
+        "### 1.1 Limits\n\n" + "Basket items. " * 120
+        + "\n\n" + "Basket items. " * 120 + "Final requirement."
+    )
+    setup.write("docs/FUNCTIONAL_SPEC.md", "# Spec\n\n## 1. Basket\n\n" + section + "\n")
+    assert not setup.ingestor.run().errors
+
+    class Agent:
+        def invoke(self, messages):
+            seen.append(json.loads(messages["messages"][0].content))
+            return {"structured_response": Assessment(summary="Review required.", findings=[])}
+
+    monkeypatch.setattr("backend.api.assistant_api.agents.ticket_review_agent.create_agent", lambda **_: Agent())
+    services = build_services(setup.settings, retriever=setup.retriever, assessor=LLMAssessor(Mock()))
+    services.reviews.request_review("TX-1", "alice")
+
+    passages = [item for item in seen[0]["spec"] if item["section"] == "1.1"]
+    assert len(passages) == 2
+    assert all(not item["truncated"] for item in passages)
+    assert any("Final requirement." in item["text"] for item in passages)
+
+
+def test_test_passage_excerpt_remains_limited_to_800_characters():
+    from backend.api.assistant_api.workflow.service import ReviewService
+
+    chunk = Chunk(key="test", kind=ChunkKind.TEST, source="tests/test_shop.py",
+                  version="1", content_hash="hash", text="x" * 1000)
+    passage = ReviewService._passage(Passage(chunk=chunk))
+
+    assert len(passage.excerpt) == 800
+    assert passage.truncated is True
 
 
 def test_llm_assessor_selects_uncached_retry_agent(monkeypatch):
@@ -132,6 +329,53 @@ def test_llm_assessor_selects_uncached_retry_agent(monkeypatch):
     assert assessor.assess(ticket, []).summary == "primary"
     assert assessor.assess(ticket, [], bypass_cache=True).summary == "fresh"
     assert calls == ["primary", "fresh"]
+
+
+@pytest.mark.parametrize("version,expected", [
+    ("v1", "about to write test cases"),
+    ("v2", "refinement meeting"),
+    ("v3", "brevity must never take priority"),
+])
+def test_configured_prompt_version_is_sent_and_persisted(setup, monkeypatch, version, expected):
+    seen = []
+
+    class Agent:
+        def invoke(self, _messages):
+            return {"structured_response": Assessment(summary="Review required.", findings=[])}
+
+    def create_agent(**kwargs):
+        seen.append(kwargs["system_prompt"].content)
+        return Agent()
+
+    monkeypatch.setattr("backend.api.assistant_api.agents.ticket_review_agent.create_agent", create_agent)
+    monkeypatch.setitem(sys.modules, "backend.api.assistant_api.core.llm",
+                        SimpleNamespace(get_llm=lambda *args, **kwargs: Mock()))
+    setup.settings.llm_review_enabled = True
+    setup.settings.ticket_review_prompt_version = version
+    services = build_services(setup.settings, retriever=setup.retriever)
+
+    review, _ = services.reviews.request_review("TX-1", "alice")
+
+    assert review.report.ticket_review_prompt_version == version
+    assert services.review_store.get(review.id).report.ticket_review_prompt_version == version
+    assert all(expected in prompt for prompt in seen)
+    assert seen
+
+
+def test_prompt_version_environment_rejects_unknown_values(monkeypatch):
+    for name in ("RAG_ENABLED", "RAG_HYBRID_ENABLED", "LLM_REVIEW_ENABLED",
+                 "GITHUB_ENABLED", "GITHUB_REVIEW_ENABLED", "GITHUB_REVIEW_COMMENT_ENABLED",
+                 "TRELLO_ENABLED", "TRELLO_REVIEW_ENABLED", "TRELLO_REVIEW_COMMENT_ENABLED"):
+        monkeypatch.setenv(name, "false")
+    for name in ("PROXY_URL", "PROXY_KEY", "MEILI_URL", "MEILI_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("TICKET_REVIEW_PROMPT_VERSION", raising=False)
+    assert Settings.from_env().ticket_review_prompt_version == "v3"
+    monkeypatch.setenv("TICKET_REVIEW_PROMPT_VERSION", "v1")
+    assert Settings.from_env().ticket_review_prompt_version == "v1"
+    monkeypatch.setenv("TICKET_REVIEW_PROMPT_VERSION", "invalid")
+    with pytest.raises(ValueError, match="ticket_review_prompt_version"):
+        Settings.from_env()
 
 
 def test_duplicate_spec_references_are_deduplicated(setup):
@@ -303,7 +547,14 @@ def test_structured_request_contains_ticket_and_spec_but_no_test_code(setup):
     model = ChatOpenAI(
         model="fake", base_url="http://local.invalid/v1", api_key="test", http_client=client
     )
-    result = LLMAssessor(model).assess(ticket, [passage])
+    related = RelatedDoneTicket(
+        ticket_id="TX-99", issue_url="https://example.test/issues/99",
+        content_hash="hash", excerpt="Prior basket requirement.",
+    )
+    result = LLMAssessor(model).assess(
+        ticket, [passage], related_tickets=[related],
+        validation_code=AssessmentValidationCode.INVALID_SPEC_INDICES,
+    )
     assert result.findings[0].question == "Which condition?"
     assert seen[0]["response_format"]["type"] == "json_schema"
     assert [message["role"] for message in seen[0]["messages"]] == ["system", "user"]
@@ -312,6 +563,11 @@ def test_structured_request_contains_ticket_and_spec_but_no_test_code(setup):
     assert data["ticket"]["story"] == ticket.story
     assert len(data["ticket"]["acceptance_criteria"]) == 2
     assert data["spec"][0]["section"] == "1.1"
+    assert data["spec"][0]["index"] == 0
+    assert data["valid_spec_indices"] == [0]
+    assert data["validation_feedback"] == "invalid_spec_indices"
+    assert data["related_done_tickets"][0]["ticket_id"] == "TX-99"
+    assert "not authoritative" in seen[0]["messages"][0]["content"]
     assert "test_five_items" not in json.dumps(data)
 
 

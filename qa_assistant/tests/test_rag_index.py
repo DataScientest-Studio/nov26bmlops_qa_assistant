@@ -162,6 +162,61 @@ def test_documents_opt_out_of_user_provided_embedders():
     assert written[0]["_vectors"] == {"local-embeddings": None}
 
 
+def test_delete_manual_test_cases_only_removes_test_case_documents(index):
+    index.upsert([
+        chunk(
+            "manual-case",
+            "approved manual case",
+            kind=ChunkKind.TEST_CASE,
+            source="manual_test_case/TC-01",
+            test_case_id="TC-01",
+        ),
+        chunk("source-test", "source code test", kind=ChunkKind.TEST, source="tests/test_x.py"),
+        chunk("spec", "specification section", kind=ChunkKind.SPEC),
+    ])
+
+    assert index.delete_manual_test_cases() == 1
+    assert index.count() == 2
+    assert keys(index.search("approved manual case", k=5)) == []
+    assert keys(index.search("source code test", k=5)) == ["source-test"]
+
+
+def test_meilisearch_manual_case_deletion_waits_for_the_delete_task():
+    from types import SimpleNamespace
+
+    deleted = []
+    filters = []
+
+    class FakeIndex:
+        def get_documents(self, options):
+            filters.append(options["filter"])
+            return SimpleNamespace(
+                results=[
+                    SimpleNamespace(id="case-one"),
+                    SimpleNamespace(id="case-two"),
+                ]
+            )
+
+        def delete_documents(self, ids):
+            deleted.extend(ids)
+            return SimpleNamespace(task_uid=3)
+
+    class FakeClient:
+        def index(self, uid):
+            assert uid == "qa_rag"
+            return FakeIndex()
+
+        def wait_for_task(self, uid, timeout_in_ms=0):
+            assert (uid, timeout_in_ms) == (3, 60_000)
+            return SimpleNamespace(status="succeeded")
+
+    index = MeilisearchIndex(FakeClient(), "qa_rag")
+
+    assert index.delete_manual_test_cases() == 2
+    assert filters == ['kind = "test_case"']
+    assert deleted == ["case-one", "case-two"]
+
+
 def test_a_word_missing_from_the_index_does_not_hide_the_results(index):
     index.upsert([
         chunk("t", "def test_invalid_zone_is_rejected_with_422(): assert status == 422",

@@ -2,14 +2,12 @@ import json
 
 import pytest
 
-from backend.adapters.catalog.tickets import CatalogueTicketSource
-from backend.api.assistant_api.rag.chunking import chunk_stories
 from backend.api.assistant_api.rag.index import MemoryIndex
 from backend.api.assistant_api.rag.ingest import Ingestor
 from backend.api.assistant_api.rag.models import ChunkKind
 from backend.api.assistant_api.rag.retriever import IndexRetriever
 from backend.api.assistant_api.store.database import Database
-from backend.api.assistant_api.store.documents import DocumentStore, HeldOutDocument, content_hash
+from backend.api.assistant_api.store.documents import DocumentStore, HeldOutDocument
 from backend.api.assistant_api.workflow.factory import build_reader
 
 from workflow_fixtures import make_settings
@@ -25,9 +23,7 @@ class Setup:
             index=self.index,
             reader=reader,
             documents=self.documents,
-            tickets=CatalogueTicketSource(self.settings.catalogue_path, reader),
             sut_path=self.settings.sut_path,
-            catalogue_path=self.settings.catalogue_path,
             sut_revision="abc123",
         )
         self.retriever = IndexRetriever(self.index)
@@ -48,8 +44,9 @@ def test_all_sources_are_indexed(setup):
 
     assert report.errors == []
     assert report.indexed["spec"] == 2  # sections 1.1 and 2
-    assert report.indexed["story"] == 2 and report.indexed["criterion"] == 3
+    assert report.indexed["story"] == 0 and report.indexed["criterion"] == 0
     assert report.indexed["test"] == 1
+    assert report.indexed["source"] == 1
 
 
 def test_running_twice_changes_nothing(setup):
@@ -61,61 +58,17 @@ def test_running_twice_changes_nothing(setup):
     assert (second.retired, second.deleted, second.errors) == (0, 0, [])
 
 
-def test_tickets_are_indexed_from_csv_without_user_stories(setup):
-    (setup.settings.catalogue_path / "source_documents" / "user_stories.md").unlink()
-    csv_path = setup.settings.catalogue_path / "tabular_data" / "tickets.csv"
-
-    report = setup.ingestor.run()
-    found = setup.retriever.search("basket", k=5, kind=ChunkKind.STORY)
-
-    assert report.errors == []
-    assert len(found) == 1
-    assert found[0].chunk.source == "tabular_data/tickets.csv"
-    assert found[0].chunk.content_hash == content_hash(csv_path.read_text(encoding="utf-8"))
-    assert found[0].chunk.spec_sections == ["1.1"]
-
-
-def test_user_story_edits_do_not_create_ticket_versions(setup):
+def test_catalogue_edits_do_not_index_tickets(setup):
     setup.ingestor.run()
     count = setup.index.count()
+    path = setup.settings.catalogue_path / "tabular_data" / "tickets.csv"
+    path.write_text(path.read_text(encoding="utf-8").replace("basket", "cart"), encoding="utf-8")
     setup.write("source_documents/user_stories.md", "Updated stories", root="catalogue")
-
     report = setup.ingestor.run()
-
     assert report.errors == []
     assert report.retired == 0
     assert setup.index.count() == count
-
-
-def test_changed_csv_retires_old_ticket_chunks(setup):
-    setup.ingestor.run()
-    path = setup.settings.catalogue_path / "tabular_data" / "tickets.csv"
-    path.write_text(path.read_text(encoding="utf-8").replace("basket", "cart"), encoding="utf-8")
-
-    report = setup.ingestor.run()
-    found = setup.retriever.search("cart", k=5, kind=ChunkKind.CRITERION)
-
-    assert report.errors == []
-    assert report.retired == 5
-    assert len(found) == 2
-    assert setup.retriever.search("basket", k=5, kind=ChunkKind.CRITERION) == []
-
-
-def test_previous_user_story_chunks_are_removed_from_search(setup):
-    reader = build_reader(setup.settings)
-    tickets = CatalogueTicketSource(setup.settings.catalogue_path, reader).all()
-    setup.index.upsert(chunk_stories(
-        tickets, source="source_documents/user_stories.md", content_hash="a" * 64
-    ))
-
-    report = setup.ingestor.run()
-    found = setup.retriever.search("basket", k=5, kind=ChunkKind.CRITERION)
-
-    assert report.errors == []
-    assert report.deleted == 5
-    assert len(found) == 2
-    assert {passage.chunk.source for passage in found} == {"tabular_data/tickets.csv"}
-    assert setup.ingestor.run().deleted == 0
+    assert setup.retriever.search("basket", k=5, kind=ChunkKind.STORY) == []
 
 
 def test_an_edited_specification_replaces_the_old_revision(setup):
@@ -159,6 +112,43 @@ def test_a_changed_test_file_is_reindexed_under_its_new_hash(setup):
     assert found[0].chunk.sha == "abc123"
 
 
+def test_changed_application_source_is_reindexed_and_searchable(setup):
+    setup.ingestor.run()
+    setup.write(
+        "services/shop.py",
+        "def calculate_taxi_fare(distance):\n    return distance * 3\n",
+    )
+    report = setup.ingestor.run()
+
+    found = setup.retriever.search("calculate taxi fare distance", k=5, kind=ChunkKind.SOURCE)
+
+    assert report.retired == 1
+    assert [passage.chunk.symbol for passage in found] == ["calculate_taxi_fare"]
+    assert found[0].chunk.sha == "abc123"
+
+
+def test_a_removed_source_file_leaves_no_current_source_results(setup):
+    setup.ingestor.run()
+    (setup.settings.sut_path / "services" / "shop.py").unlink()
+
+    report = setup.ingestor.run()
+
+    assert report.deleted == 1
+    assert setup.retriever.search("price items", k=5, kind=ChunkKind.SOURCE) == []
+
+
+def test_source_ingestion_still_refuses_held_out_folders(setup):
+    setup.write(
+        "services/evaluation/hidden.py",
+        "def test_hidden_ref():\n    # REF-007 expected value\n    return True\n",
+    )
+
+    report = setup.ingestor.run()
+
+    assert any("hidden.py" in message for message in report.errors)
+    assert setup.retriever.search("REF-007 expected", k=5, kind=ChunkKind.SOURCE) == []
+
+
 def test_a_file_that_cannot_be_parsed_is_reported_and_skipped(setup):
     setup.write("tests/test_broken.py", "def test_x(:\n")
     report = setup.ingestor.run()
@@ -188,10 +178,3 @@ def test_the_index_never_holds_a_reference_identifier(setup):
     dumped = json.dumps([c.model_dump(mode="json") for c in setup.index._chunks.values()])
 
     assert "REF-" not in dumped and "reference_cases" not in dumped
-
-
-def test_criteria_are_found_by_their_wording_without_the_spec_reference(setup):
-    setup.ingestor.run()
-
-    found = setup.retriever.search("basket of 6 items refused", k=3, kind=ChunkKind.CRITERION)
-    assert found[0].chunk.criterion_id == "AC-1-2"

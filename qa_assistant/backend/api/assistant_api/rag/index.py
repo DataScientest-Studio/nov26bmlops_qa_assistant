@@ -18,7 +18,7 @@ from backend.api.assistant_api.rag.models import Chunk, ChunkKind, Passage
 
 # Only these fields are searched. The spec references of a story are not among them.
 SEARCHABLE = ("heading", "text", "symbol", "ticket_id", "criterion_id")
-FILTERABLE = ("kind", "source", "version", "ticket_id", "criterion_id", "current", "deleted")
+FILTERABLE = ("kind", "source", "version", "ticket_id", "ticket_platform", "criterion_id", "current", "deleted")
 FILTER_KEYS = frozenset(FILTERABLE) - {"current", "deleted"}
 
 
@@ -37,6 +37,8 @@ class SearchIndex(Protocol):
 
     def mark_deleted(self, source: str) -> int: ...
 
+    def delete_ticket_source(self, source: str) -> int: ...
+
     def sources(self, kinds: Iterable[ChunkKind]) -> set[str]:
         """Sources that still have chunks that are not deleted."""
         ...
@@ -51,6 +53,8 @@ class SearchIndex(Protocol):
     ) -> list[Passage]: ...
 
     def count(self) -> int: ...
+
+    def current_chunks(self, kind: ChunkKind) -> list[Chunk]: ...
 
 
 def check_filters(filters: Mapping[str, str] | None) -> dict[str, str]:
@@ -115,6 +119,24 @@ class MemoryIndex:
     def mark_deleted(self, source: str) -> int:
         return self._flag(source, None, deleted=True)
 
+    def delete_ticket_source(self, source: str) -> int:
+        keys = [
+            key for key, chunk in self._chunks.items()
+            if chunk.source == source and chunk.kind in (ChunkKind.STORY, ChunkKind.CRITERION)
+        ]
+        for key in keys:
+            del self._chunks[key]
+        return len(keys)
+
+    def delete_manual_test_cases(self) -> int:
+        keys = [
+            key for key, chunk in self._chunks.items()
+            if chunk.kind == ChunkKind.TEST_CASE
+        ]
+        for key in keys:
+            del self._chunks[key]
+        return len(keys)
+
     def sources(self, kinds: Iterable[ChunkKind]) -> set[str]:
         wanted = set(kinds)
         return {
@@ -130,9 +152,12 @@ class MemoryIndex:
         return self._chunks.get(chunk_id)
 
     def current_spec_chunks(self) -> list[Chunk]:
+        return self.current_chunks(ChunkKind.SPEC)
+
+    def current_chunks(self, kind: ChunkKind) -> list[Chunk]:
         return [
             chunk for chunk in self._chunks.values()
-            if chunk.kind == ChunkKind.SPEC and chunk.current and not chunk.deleted
+            if chunk.kind == kind and chunk.current and not chunk.deleted
         ]
 
     def search(
@@ -274,6 +299,21 @@ class MeilisearchIndex:
         self._flag(ids, deleted=True)
         return len(ids)
 
+    def delete_ticket_source(self, source: str) -> int:
+        ids = self._ids(
+            f"source = {quote(source)} AND (kind = {quote(ChunkKind.STORY.value)} "
+            f"OR kind = {quote(ChunkKind.CRITERION.value)})"
+        )
+        for start in range(0, len(ids), self.BATCH):
+            self._wait(self._index.delete_documents(ids[start:start + self.BATCH]))
+        return len(ids)
+
+    def delete_manual_test_cases(self) -> int:
+        ids = self._ids(f"kind = {quote(ChunkKind.TEST_CASE.value)}")
+        for start in range(0, len(ids), self.BATCH):
+            self._wait(self._index.delete_documents(ids[start : start + self.BATCH]))
+        return len(ids)
+
     def sources(self, kinds: Iterable[ChunkKind]) -> set[str]:
         names = " OR ".join(f"kind = {quote(kind.value)}" for kind in kinds)
         found: set[str] = set()
@@ -306,10 +346,13 @@ class MeilisearchIndex:
         return Chunk.model_validate(dict(document))
 
     def current_spec_chunks(self) -> list[Chunk]:
+        return self.current_chunks(ChunkKind.SPEC)
+
+    def current_chunks(self, kind: ChunkKind) -> list[Chunk]:
         chunks: list[Chunk] = []
         while True:
             page = self._index.get_documents({
-                "filter": 'kind = "spec" AND current = true AND deleted = false',
+                "filter": f'kind = "{kind.value}" AND current = true AND deleted = false',
                 "limit": self.PAGE,
                 "offset": len(chunks),
             })

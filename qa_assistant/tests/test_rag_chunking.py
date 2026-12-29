@@ -2,6 +2,7 @@ from backend.adapters.catalog.tickets import CatalogueTicketSource
 from backend.api.assistant_api.core.sources import SourceReader
 from backend.api.assistant_api.rag.chunking import (
     chunk_specification,
+    chunk_source,
     chunk_stories,
     chunk_tests,
 )
@@ -120,3 +121,32 @@ def test_decorators_stay_in_the_chunk_so_parametrization_is_visible():
 
     assert chunk.text.startswith('@pytest.mark.parametrize("zone", [1, 265])')
     assert chunk.line == 10 and chunk.end_line == 12
+
+
+def test_application_source_is_chunked_by_function_and_class_method():
+    source = (
+        "MAX_MONTH = 12\n\n"
+        "class FareCalculator:\n"
+        "    def calculate(self, distance):\n"
+        "        return distance * 2\n\n"
+        "def validate_month(month):\n"
+        "    return 1 <= month <= 12\n"
+    )
+
+    chunks = {
+        chunk.symbol: chunk
+        for chunk in chunk_source(
+            source, path="services/fare.py", content_hash="c" * 64, sha="abc123"
+        )
+    }
+
+    assert set(chunks) == {
+        "module_context",
+        "FareCalculator.calculate",
+        "validate_month",
+    }
+    assert all(chunk.kind == ChunkKind.SOURCE for chunk in chunks.values())
+    assert chunks["FareCalculator.calculate"].module == "services.fare"
+    assert "class FareCalculator:" in chunks["FareCalculator.calculate"].text
+    assert "MAX_MONTH = 12" in chunks["module_context"].text
+    assert "return 1 <= month <= 12" in chunks["validate_month"].text
