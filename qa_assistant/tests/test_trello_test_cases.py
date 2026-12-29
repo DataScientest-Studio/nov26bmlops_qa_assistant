@@ -546,3 +546,21 @@ def test_a_basis_quoting_only_the_specification_gets_the_criterion_added(basis, 
     assert bool(cases) is accepted and bool(warnings) is not accepted
     if accepted:
         assert cases[0].basis.splitlines() == [AC107_1, basis]
+
+
+@pytest.mark.parametrize(("basis", "accepted"), [
+    ("## 3. Ingestion", False),
+    ("## 3. Ingestion\n- month must be 1 to 12.", True),
+])
+def test_a_specification_heading_alone_is_not_evidence(basis, accepted):
+    generated = ManualTestCaseSet(cases=[ManualTestCase(
+        title="Month bounds", level="integration", criterion_id="AC-107-1", criterion=AC107_1,
+        preconditions=[], steps=["Call ingest with month 13"], expected="The run fails.",
+        basis=basis,
+    )], questions=[])
+
+    cases, warnings = _validate_generated_cases(
+        generated, {"AC-107-1": AC107_1}, ["## 3. Ingestion\n- month must be 1 to 12."]
+    )
+
+    assert bool(cases) is accepted and bool(warnings) is not accepted

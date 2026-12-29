@@ -495,8 +495,14 @@ def _validate_generated_cases(
         elif normalized_text(case.criterion) != normalized_text(canonical_text):
             reason = f"criterion text does not match {criterion_id}"
         else:
-            basis_lines = [_source_line(line) for line in case.basis.splitlines() if line.strip()]
-            if any(
+            # A section title names a topic but states no behaviour, so it is not evidence.
+            basis_lines = [
+                _source_line(line) for line in case.basis.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+            if not basis_lines:
+                reason = "basis quotes only a specification heading"
+            elif any(
                 line != normalized_text(canonical_text) and line not in specification_lines
                 for line in basis_lines
             ):
