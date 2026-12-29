@@ -198,6 +198,48 @@ class ReviewStore:
                     summary.my_vote = bool(row["helpful"])
             return list(summaries.values())
 
+    def feedback_votes(self) -> list[dict]:
+        """Every vote that still matches the content it was given on, one row per voter.
+
+        A vote is dropped when its review changed since: the citation or finding it
+        judged is no longer the one stored. Voter names are not returned.
+        """
+        with self._database.transaction() as db:
+            rows = db.execute(
+                "SELECT review_id, target_type, finding_index, citation_index, target_hash, "
+                "helpful FROM citation_feedback ORDER BY review_id, finding_index, citation_index"
+            ).fetchall()
+            reviews = {row["review_id"]: self._load(db, row["review_id"]) for row in rows}
+        votes = []
+        for row in rows:
+            review = reviews[row["review_id"]]
+            target = CitationTarget(
+                target_type=row["target_type"],
+                finding_index=row["finding_index"] if row["finding_index"] >= 0 else None,
+                citation_index=row["citation_index"],
+            )
+            if review is None or _target_hash(review, target) != row["target_hash"]:
+                continue
+            report = review.report
+            if target.target_type == "citation":
+                section = report.citations[target.citation_index].section
+                criterion_id = None
+            else:
+                finding = report.ticket_assessment.findings[target.finding_index]
+                section = finding.spec_evidence[target.citation_index].section
+                criterion_id = finding.criterion_id
+            votes.append(
+                {
+                    "review_id": review.id,
+                    "ticket_id": review.ticket_id,
+                    "target_type": target.target_type,
+                    "criterion_id": criterion_id,
+                    "section": section,
+                    "helpful": bool(row["helpful"]),
+                }
+            )
+        return votes
+
     @staticmethod
     def _record(db, review_id, current, new, reason, at) -> None:
         db.execute(
