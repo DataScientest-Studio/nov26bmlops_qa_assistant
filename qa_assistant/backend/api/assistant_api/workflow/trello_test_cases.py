@@ -240,6 +240,17 @@ class ManualTestCasePipeline:
                 )
             return
         if state == "commenting":
+            if (
+                job.get("generation_outcome") == "generation_error"
+                and self.store.newer_exists(action_id, card_id)
+            ):
+                self.store.update_job(action_id, "failed")
+                logger.info(
+                    "Manual test case comment skipped for newer action action_id=%s card_id=%s",
+                    action_id,
+                    card_id,
+                )
+                return
             try:
                 self.board.add_comment(card_id, job["comment"] or "")
             except (ValueError, OSError, requests.RequestException, TrelloError) as exc:
