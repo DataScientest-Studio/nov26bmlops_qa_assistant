@@ -1115,8 +1115,8 @@ Grafana loads its data source, dashboards and alert rules from
 
 - **QA Assistant**: HTTP requests and latency, LLM calls, duration, tokens,
   cost and fallbacks, reviews and RAG searches.
-- **Infrastructure**: scrape targets, container CPU and memory, TEI and
-  Meilisearch.
+- **Infrastructure**: scrape targets, LiteLLM cache hits/misses and failed
+  requests, container CPU and memory, TEI and Meilisearch.
 - **Alerts**: assistant API down, HTTP 5xx ratio above 5%, LLM error ratio above
   20%, p95 LLM duration above 30 seconds, estimated LLM cost above 1 USD in 24
   hours, and Meilisearch or TEI going down. Alerts appear under **Alerting** in
@@ -1150,6 +1150,10 @@ experimental metrics and creates a key that can only read them.
 
 cAdvisor mounts the Docker and containerd sockets, which give control of Docker.
 It publishes no port, but skip `make monitoring` on a shared host.
+Per-container CPU and memory require host cgroup and runtime data. Docker Desktop
+for macOS may expose only the root series, leaving these panels empty; verify
+container-level metrics on Linux before relying on them. The dashboard does not
+mount the host root or Docker data directory to work around this limitation.
 
 The assistant's `/metrics` is unauthenticated and contains aggregate counts.
 HTTP request metrics and completed review outcomes are recorded, as are LLM

@@ -27,6 +27,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Container CPU (cores)",
+      "description": "Per-container metrics require Linux host cgroups. Docker Desktop for macOS may expose only the root series, leaving this panel empty.",
       "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [{ "refId": "A", "expr": "sum by (container_label_com_docker_compose_service) (rate(container_cpu_usage_seconds_total{container_label_com_docker_compose_service!=\"\"}[$__rate_interval]))", "legendFormat": "{{container_label_com_docker_compose_service}}" }]
@@ -35,6 +36,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Container memory (working set)",
+      "description": "Per-container metrics require Linux host cgroups. Docker Desktop for macOS may expose only the root series, leaving this panel empty.",
       "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": { "defaults": { "unit": "bytes" } },
@@ -96,6 +98,30 @@
       "targets": [
         { "refId": "A", "expr": "meilisearch_db_size_bytes", "legendFormat": "on disk" },
         { "refId": "B", "expr": "meilisearch_used_db_size_bytes", "legendFormat": "used" }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "LiteLLM cache hits and reported misses per second",
+      "description": "LiteLLM v1.104.0 may underreport misses; cache_hit=unknown logs are not counted as misses.",
+      "gridPos": { "x": 0, "y": 28, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps" } },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(litellm_cache_hits_metric_total[$__rate_interval]))", "legendFormat": "hits" },
+        { "refId": "B", "expr": "sum(rate(litellm_cache_misses_metric_total[$__rate_interval]))", "legendFormat": "misses" }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "LiteLLM failed requests per second",
+      "gridPos": { "x": 12, "y": 28, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps" } },
+      "targets": [
+        { "refId": "A", "expr": "sum by (exception_class) (rate(litellm_proxy_failed_requests_metric_total[$__rate_interval]))", "legendFormat": "{{exception_class}}" }
       ]
     }
   ]

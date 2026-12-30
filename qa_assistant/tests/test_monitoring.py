@@ -272,10 +272,27 @@ def test_demo_data_covers_every_dashboard_query():
     script = Path(__file__).resolve().parents[1] / "scripts" / "demo_dashboard_data.py"
     text = runpy.run_path(str(script))["generate"](1_800_000_000)
     generated = set(re.findall(r"^(\w+)\{", text, re.MULTILINE))
-    pattern = r"\b(?:qa|te|meilisearch|container_(?:cpu|memory))_\w+|\bup\b"
+    pattern = r"\b(?:qa|te|meilisearch|litellm|container_(?:cpu|memory))_\w+|\bup\b"
     used = {name for expr in grafana_expressions() for name in re.findall(pattern, expr)}
 
     assert used <= generated
+
+
+def test_demo_litellm_counters_have_activity():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "demo_dashboard_data.py"
+    text = runpy.run_path(str(script))["generate"](1_800_000_000)
+    for series in (
+        "litellm_cache_hits_metric_total{}",
+        "litellm_cache_misses_metric_total{}",
+        'litellm_proxy_failed_requests_metric_total{exception_class="SyntheticError"}',
+    ):
+        values = [
+            float(line.rsplit(" ", 2)[1])
+            for line in text.splitlines()
+            if line.startswith(f"{series} ")
+        ]
+        assert len(values) > 1
+        assert values[-1] > values[0]
 
 
 def test_demo_incident_takes_services_down_and_raises_cost():

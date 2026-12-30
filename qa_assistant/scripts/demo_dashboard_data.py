@@ -169,6 +169,15 @@ def generate(now: int, incident: bool = False) -> str:
             series.add("qa_llm_unpriced_calls_total", events(0.002), at, model=model)
             series.add("qa_llm_fallbacks_total", events(0.06 * load), at, model=model)
 
+        series.add("litellm_cache_hits_metric_total", events(0.8 * load), at)
+        series.add("litellm_cache_misses_metric_total", events(0.5 * load), at)
+        series.add(
+            "litellm_proxy_failed_requests_metric_total",
+            events((0.8 if broken else 0.04) * load),
+            at,
+            exception_class="SyntheticError",
+        )
+
         for status, rate in (
             ("awaiting_assessment", 0.8), ("awaiting_clarification", 0.6), ("blocked", 0.1),
         ):

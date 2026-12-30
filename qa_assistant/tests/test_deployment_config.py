@@ -1,6 +1,7 @@
 """Guard the deployment files against regressions found in review."""
 
 import asyncio
+import json
 import logging
 import re
 from pathlib import Path
@@ -62,7 +63,8 @@ def test_litellm_langsmith_callbacks_are_configured():
 
 def test_prometheus_scrapes_authenticated_litellm_metrics():
     settings = litellm["litellm_settings"]
-    assert "prometheus" in settings["success_callback"]
+    assert "prometheus" in settings["callbacks"]
+    assert "prometheus" not in settings["success_callback"]
     assert "litellm_cache_log.cache_logger" in settings["success_callback"]
     monitoring = yaml.safe_load((ROOT / "monitoring" / "prometheus.yml").read_text())
     target = next(job for job in monitoring["scrape_configs"] if job["job_name"] == "litellm")
@@ -134,13 +136,29 @@ def test_proxy_entrypoint_applies_environment_flag(tmp_path, monkeypatch, flag, 
     settings = yaml.safe_load(destination.read_text())["litellm_settings"]
     assert ("langsmith" in settings["success_callback"]) is enabled
     assert ("langsmith" in settings["failure_callback"]) is enabled
-    assert "prometheus" in settings["success_callback"]
+    assert "prometheus" in settings["callbacks"]
+    assert "prometheus" not in settings["success_callback"]
     assert "litellm_cache_log.cache_logger" in settings["success_callback"]
     assert "detect_prompt_injection" in settings["callbacks"]
     assert calls == [(
         "/app/docker/prod_entrypoint.sh",
         ["/app/docker/prod_entrypoint.sh", "--config", str(destination), "--port", "4000"],
     )]
+
+
+def test_infrastructure_dashboard_includes_litellm_metrics():
+    dashboard = json.loads(
+        (ROOT / "monitoring" / "grafana" / "dashboards" / "infrastructure.json").read_text()
+    )
+    expressions = {
+        target["expr"]
+        for panel in dashboard["panels"]
+        for target in panel.get("targets", [])
+    }
+
+    assert any("litellm_cache_hits_metric_total" in expr for expr in expressions)
+    assert any("litellm_cache_misses_metric_total" in expr for expr in expressions)
+    assert any("litellm_proxy_failed_requests_metric_total" in expr for expr in expressions)
 
 
 def test_compose_uses_the_same_tracing_flag_for_assistant_and_proxy():
