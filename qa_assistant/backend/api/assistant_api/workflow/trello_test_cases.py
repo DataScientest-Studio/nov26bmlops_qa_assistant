@@ -360,7 +360,7 @@ class ManualTestCasePipeline:
             target_criteria,
             [item.chunk.text for item in specification],
         )
-        if len(valid) < len(generated.cases):
+        if generated.cases and not valid:
             return CaseGenerationResult([], generated.questions, "validation_failed", warnings)
         if not valid:
             outcome = "no_cases"

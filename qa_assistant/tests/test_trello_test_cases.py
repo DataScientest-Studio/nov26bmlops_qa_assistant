@@ -304,7 +304,7 @@ def test_generation_uses_linked_approved_cases_and_only_referenced_spec(tmp_path
     assert result.cases == [case()]
 
 
-def test_generated_cases_with_bad_criteria_or_unsupported_details_fail_the_batch(tmp_path):
+def test_generated_cases_with_bad_criteria_or_unsupported_details_are_excluded(tmp_path):
     board = MemoryBoard()
     card = Card(
         id="card-107",
@@ -350,8 +350,8 @@ def test_generated_cases_with_bad_criteria_or_unsupported_details_fail_the_batch
 
     result = pipeline._generate(card, "TX-107")
 
-    assert result.cases == []
-    assert result.outcome == "validation_failed"
+    assert result.cases == [valid]
+    assert result.outcome == "generated_with_warnings"
     assert len(result.warnings) == 4
     assert any("criterion text does not match" in warning for warning in result.warnings)
     assert any("Quarantine threshold exceeded" in warning for warning in result.warnings)
@@ -566,7 +566,7 @@ def test_validation_failure_is_commented_and_sets_generation_error(tmp_path):
     assert BLOCKED_LABEL not in board.card(card.id).labels
 
 
-def test_rejected_candidate_prevents_all_new_drafts_and_sets_error(tmp_path):
+def test_rejected_candidate_is_reported_and_valid_draft_is_kept(tmp_path):
     board = MemoryBoard(labels=(
         "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
         TEST_CASES_ERROR_LABEL, BLOCKED_LABEL,
@@ -578,7 +578,9 @@ def test_rejected_candidate_prevents_all_new_drafts_and_sets_error(tmp_path):
     board.add_card(card)
     valid = case_for("AC-107-2", AC107_2, title="Valid case")
     invalid = case_for("AC-107-3", AC107_3, title="Invalid case", basis="Unsupported source.")
-    writer = FakeWriter(ManualTestCaseSet(cases=[valid, invalid], questions=[]))
+    writer = FakeWriter(ManualTestCaseSet(
+        cases=[valid, invalid], questions=["Clarify the rejected case."],
+    ))
     pipeline, store, _, _ = make_pipeline(tmp_path, board, writer)
     store.enqueue(BoardEvent("existing", "card_moved", "other-card", "qa"))
     store.update_job("existing", "processing")
@@ -590,13 +592,20 @@ def test_rejected_candidate_prevents_all_new_drafts_and_sets_error(tmp_path):
     assert pipeline.run_once() is True
     assert pipeline.run_once() is True
 
-    assert [draft["source_action_id"] for draft in store.list_cases("draft")] == ["existing"]
+    drafts = store.list_cases("draft")
+    assert {draft["source_action_id"] for draft in drafts} == {"existing", "partial"}
+    saved = next(draft for draft in drafts if draft["source_action_id"] == "partial")
+    assert saved["case"] == valid.model_dump(mode="json")
     generation = next(job for job in store.list_generations() if job["action_id"] == "partial")
-    assert generation["generation_outcome"] == "validation_failed"
-    assert generation["case_count"] == 0
-    assert "no drafts were created" in board.comments[0][1]
+    assert generation["generation_outcome"] == "generated_with_warnings"
+    assert generation["case_count"] == 1
+    assert generation["questions"] == ["Clarify the rejected case."]
+    assert "1 manual test case" in board.comments[0][1]
     assert "Invalid case" in board.comments[0][1]
-    assert TEST_CASES_ERROR_LABEL in board.card(card.id).labels
+    assert "AC-107-1" in board.comments[0][1]
+    assert "AC-107-3" in board.comments[0][1]
+    assert "basis does not quote" in board.comments[0][1]
+    assert TEST_CASES_ERROR_LABEL not in board.card(card.id).labels
     assert TEST_CASES_GENERATING_LABEL not in board.card(card.id).labels
 
 

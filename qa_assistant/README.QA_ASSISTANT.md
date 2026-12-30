@@ -861,11 +861,12 @@ case; drafts alone do not set it.
 Generated cases must use the ticket criterion ID and text, and their basis must quote at
 least one complete line from a referenced specification passage verbatim; a leading
 Markdown list marker is optional. Repeating the criterion in the basis is optional.
-If any generated case fails validation, no drafts from that generation are saved and
-Trello receives a comment explaining the exclusions. If no referenced specification
-passage is available, no cases are generated and the card receives an explanatory comment.
-In either situation, `TC_Gen_Error` is applied. Missing criterion coverage without an
-invalid case remains a warning and does not prevent valid drafts from being saved.
+Valid cases are saved as drafts even if other candidates fail validation. Trello receives
+a comment with up to ten exclusion or missing-coverage warnings and a count of the rest.
+If all generated cases fail validation, no drafts are saved and `TC_Gen_Error` is applied.
+If no referenced
+specification passage is available, no cases are generated, the card receives an
+explanatory comment, and `TC_Gen_Error` is applied.
 If comment delivery is uncertain, inspect the card before retrying.
 If the writer returns no cases for ambiguous or unsupported criteria, the existing
 `blocked` behavior remains. It does not inspect a pull request, review code, write pytest
