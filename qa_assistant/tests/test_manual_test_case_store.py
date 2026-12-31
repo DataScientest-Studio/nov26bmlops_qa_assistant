@@ -183,6 +183,40 @@ def test_generation_exclusions_are_preserved_in_comment(tmp_path):
     assert store.list_generations()[0]["generation_outcome"] == "generated_with_warnings"
 
 
+@pytest.mark.parametrize("count", [12, 100])
+def test_generation_warnings_are_stored_when_comment_is_limited(tmp_path, count):
+    store = ManualTestCaseStore(Database(tmp_path / "workflow.sqlite3"))
+    event = BoardEvent("warnings", "card_moved", "card-107", "qa")
+    store.enqueue(event)
+    store.update_job(event.action_id, "processing")
+    warnings = [f"Warning {i}: " + "x" * 400 for i in range(count)]
+
+    comment = store.save_generation(
+        event.action_id, "TX-107", [sample_case()], [],
+        outcome="generated_with_warnings", warnings=warnings,
+    )
+
+    assert len(comment) <= 15_000
+    assert "Warning 11:" in comment
+    assert "Streamlit Test Cases page" in comment
+    if count == 100:
+        assert "additional warning(s) omitted" in comment
+        assert "Warning 99:" not in comment
+    assert store.list_generations()[0]["warnings"] == warnings
+
+
+def test_requeued_generation_does_not_show_old_warnings(tmp_path):
+    store = ManualTestCaseStore(Database(tmp_path / "workflow.sqlite3"))
+    event = BoardEvent("retry", "card_moved", "card-107", "qa")
+    store.enqueue(event)
+    store.update_job(event.action_id, "processing")
+    store.save_generation(event.action_id, "TX-107", [], [], warnings=["Old warning"])
+    store.update_job(event.action_id, "failed")
+
+    assert store.enqueue(event) == "requeued"
+    assert store.list_generations()[0]["warnings"] == []
+
+
 def test_flush_removes_case_history_and_resets_case_ids(tmp_path):
     database = Database(tmp_path / "workflow.sqlite3")
     store = ManualTestCaseStore(database)
@@ -297,11 +331,12 @@ def test_database_adds_ticket_id_to_existing_generation_jobs(tmp_path):
     with sqlite3.connect(path) as connection:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(trello_test_case_jobs)")}
         row = connection.execute(
-            "SELECT ticket_id, generation_outcome FROM trello_test_case_jobs "
+            "SELECT ticket_id, generation_outcome, warnings_json FROM trello_test_case_jobs "
             "WHERE action_id='legacy-action'"
         ).fetchone()
-    assert {"ticket_id", "generation_outcome"} <= columns
-    assert row == (None, "generated")
+    assert {"ticket_id", "generation_outcome", "warnings_json"} <= columns
+    assert row == (None, "generated", "[]")
+    assert ManualTestCaseStore(Database(path)).list_generations()[0]["warnings"] == []
 
 
 def test_stale_approved_pool_invalidates_the_approval_snapshot(tmp_path):

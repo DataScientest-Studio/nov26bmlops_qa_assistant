@@ -78,7 +78,7 @@ class ManualTestCaseStore:
                 if row["state"] == "failed":
                     db.execute(
                         "UPDATE trello_test_case_jobs SET state='pending', error_type=NULL, "
-                        "generation_outcome='generated', updated_at=? "
+                        "generation_outcome='generated', warnings_json='[]', updated_at=? "
                         "WHERE action_id=?",
                         (now, event.action_id),
                     )
@@ -201,14 +201,23 @@ class ManualTestCaseStore:
                 "the Streamlit Test Cases page."
             )
         if warnings:
-            warning_lines = [f"- {warning[:300]}" for warning in warnings[:10]]
-            if len(warnings) > len(warning_lines):
-                warning_lines.append(
-                    f"- {len(warnings) - len(warning_lines)} additional case(s) excluded."
-                )
             heading = "Action required" if outcome == "missing_specification" else "Validation exclusions"
-            comment = f"{comment}\n\n{heading}:\n" + "\n".join(warning_lines)
-            comment = comment[:15_000]
+            comment = f"{comment}\n\n{heading}:"
+            suffix = "\nFull warnings are available in the Streamlit Test Cases page."
+            reserved = len(f"\n- {len(warnings)} additional warning(s) omitted.")
+            warning_lines = []
+            used = len(comment) + len(suffix) + reserved
+            for warning in warnings:
+                line = f"\n- {warning[:300]}{'...' if len(warning) > 300 else ''}"
+                if used + len(line) > 15_000:
+                    break
+                warning_lines.append(line)
+                used += len(line)
+            omitted = len(warnings) - len(warning_lines)
+            comment += "".join(warning_lines)
+            if omitted:
+                comment += f"\n- {omitted} additional warning(s) omitted."
+            comment += suffix
         with self._database.transaction(write=True) as db:
             job = db.execute(
                 "SELECT card_id, state FROM trello_test_case_jobs WHERE action_id=?",
@@ -265,10 +274,11 @@ class ManualTestCaseStore:
                 )
             db.execute(
                 "UPDATE trello_test_case_jobs SET state='ready_comment', ticket_id=?, comment=?, "
-                "questions_json=?, generation_outcome=?, updated_at=? "
+                "questions_json=?, warnings_json=?, generation_outcome=?, updated_at=? "
                 "WHERE action_id=? AND state='processing'",
                 (
-                    ticket_id, comment, _canonical_json(list(questions)), outcome, now, action_id,
+                    ticket_id, comment, _canonical_json(list(questions)),
+                    _canonical_json(list(warnings)), outcome, now, action_id,
                 ),
             )
         return comment
@@ -310,7 +320,7 @@ class ManualTestCaseStore:
         with self._database.transaction() as db:
             rows = db.execute(
                 "SELECT j.action_id, j.card_id, COALESCE(j.ticket_id, MAX(c.ticket_id)) AS ticket_id, "
-                "j.state, j.error_type, j.generation_outcome, j.comment, j.questions_json, "
+                "j.state, j.error_type, j.generation_outcome, j.comment, j.questions_json, j.warnings_json, "
                 "j.created_at, j.updated_at, "
                 "COUNT(CASE WHEN c.status!='linked' THEN 1 END) AS case_count, "
                 "COUNT(CASE WHEN c.status='linked' THEN 1 END) AS linked_count "
@@ -320,7 +330,8 @@ class ManualTestCaseStore:
                 (max(1, min(limit, 100)),),
             ).fetchall()
         return [
-            {**dict(row), "questions": json.loads(row["questions_json"])}
+            {**dict(row), "questions": json.loads(row["questions_json"]),
+             "warnings": json.loads(row["warnings_json"])}
             for row in rows
         ]
 
@@ -434,6 +445,80 @@ class ManualTestCaseStore:
                 }
             )
         return result
+
+    def review_status(self, ticket_id: str) -> dict[str, list[str]]:
+        """What still stands between the ticket's cases and test generation."""
+        linked = (
+            "(ticket_id=? OR EXISTS (SELECT 1 FROM manual_test_case_links l "
+            "WHERE l.case_id=manual_test_cases.case_id AND l.ticket_id=?))"
+        )
+        with self._database.transaction() as db:
+            drafts = db.execute(
+                "SELECT case_id FROM manual_test_cases "
+                "WHERE status='draft' AND ticket_id=? ORDER BY case_id",
+                (ticket_id,),
+            ).fetchall()
+            approved = db.execute(
+                "SELECT case_id, index_state FROM manual_test_cases "
+                f"WHERE status='approved' AND {linked} ORDER BY case_id",
+                (ticket_id, ticket_id),
+            ).fetchall()
+        return {
+            "drafts": [row["case_id"] for row in drafts],
+            "indexing": [
+                row["case_id"] for row in approved
+                if row["index_state"] not in ("indexed", "failed")
+            ],
+            "failed": [row["case_id"] for row in approved if row["index_state"] == "failed"],
+        }
+
+    def reject(self, case_id: str, actor: str, expected_revision: int) -> dict[str, Any]:
+        now = utc_now()
+        with self._database.transaction(write=True) as db:
+            row = db.execute(
+                "SELECT status, revision, source_card_id, ticket_id FROM manual_test_cases "
+                "WHERE case_id=?",
+                (case_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(case_id)
+            if row["status"] != "draft" or row["revision"] != expected_revision:
+                raise CaseConflictError("The case changed or is no longer awaiting review; reload it.")
+            db.execute(
+                "UPDATE manual_test_cases SET status='rejected', rejected_by=?, updated_at=? "
+                "WHERE case_id=?",
+                (actor, now, case_id),
+            )
+            db.execute(
+                "DELETE FROM manual_test_case_duplicate_reviews WHERE case_id=?",
+                (case_id,),
+            )
+            _request_label_check(db, row["source_card_id"], row["ticket_id"])
+        result = self.get_case(case_id)
+        assert result is not None
+        return result
+
+    def outcome_counts(self) -> dict[str, int]:
+        """What reviewers did with the generated cases. An edit raises the revision."""
+        with self._database.transaction() as db:
+            rows = db.execute(
+                "SELECT status, revision > 1 AS edited, COUNT(*) AS n "
+                "FROM manual_test_cases GROUP BY status, edited"
+            ).fetchall()
+        counts = dict.fromkeys(
+            ("proposed", "approved_unchanged", "approved_edited", "linked_duplicate",
+             "rejected", "not_approved"), 0
+        )
+        for row in rows:
+            key = {
+                "approved": "approved_edited" if row["edited"] else "approved_unchanged",
+                "linked": "linked_duplicate",
+                "rejected": "rejected",
+                "draft": "not_approved",
+            }[row["status"]]
+            counts[key] += row["n"]
+            counts["proposed"] += row["n"]
+        return counts
 
     def label_requests(self) -> list[dict[str, str]]:
         """Cards whose approved cases changed since their label was last checked."""
@@ -649,6 +734,13 @@ class ManualTestCaseStore:
                 "UPDATE manual_test_cases SET index_state=?, index_error_type=?, updated_at=? WHERE case_id=?",
                 (state, error_type, now, case_id),
             )
+            # Every card waiting for this case is checked again.
+            for row in db.execute(
+                "SELECT source_card_id AS card_id, ticket_id FROM manual_test_cases WHERE case_id=? "
+                "UNION SELECT card_id, ticket_id FROM manual_test_case_links WHERE case_id=?",
+                (case_id, case_id),
+            ).fetchall():
+                _request_label_check(db, row["card_id"], row["ticket_id"])
 
     def retry_index(self, case_id: str) -> bool:
         now = utc_now()

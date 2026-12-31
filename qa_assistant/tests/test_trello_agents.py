@@ -1,10 +1,14 @@
 import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
 from langchain_openai import ChatOpenAI
 from langchain_openai.chat_models.base import OpenAIInvalidRequestError
 from langchain.agents.structured_output import StructuredOutputValidationError
+from pydantic import SecretStr
 
 from backend.api.assistant_api.agents.trello_agents import (
     LLMManualTestCaseWriter,
@@ -94,11 +98,74 @@ def test_an_answer_that_breaks_the_format_is_asked_for_once_more():
 
 def test_a_second_broken_answer_is_an_error():
     seen = []
+    broken = {**CASES, "cases": [CASES["cases"][0], "", CASES["cases"][0], ""]}
 
-    with pytest.raises(StructuredOutputValidationError):
-        LLMManualTestCaseWriter(sequence_model([BROKEN, BROKEN], seen)).write(DATA)
+    with pytest.raises(StructuredOutputValidationError) as error:
+        LLMManualTestCaseWriter(sequence_model([broken, broken], seen)).write(DATA)
 
     assert len(seen) == 2
+    assert "cases.1" in str(error.value)
+    assert "complete test case objects" in seen[1]["messages"][-1]["content"]
+
+
+def test_manual_case_retry_bypasses_cache_and_requests_corrected_objects():
+    seen = []
+    broken = {**CASES, "cases": [CASES["cases"][0], "", CASES["cases"][0], ""]}
+
+    def handle(request):
+        body = json.loads(request.content)
+        seen.append(body)
+        reply = CASES if body.get("cache", {}).get("no-cache") else broken
+        return httpx.Response(200, json={
+            "id": "t", "object": "chat.completion", "created": 1, "model": "fake",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": json.dumps(reply)}}],
+        })
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    primary = ChatOpenAI(model="fake", base_url="http://local.invalid/v1", api_key="test", http_client=client)
+    retry = primary.model_copy(update={"extra_body": {"cache": {"no-cache": True}}})
+
+    result = LLMManualTestCaseWriter(primary, retry_model=retry).write(DATA)
+
+    assert len(result.cases) == 1
+    assert len(seen) == 2
+    assert "cache" not in seen[0]
+    assert seen[1]["cache"] == {"no-cache": True}
+    assert len(seen[1]["messages"]) == len(seen[0]["messages"]) + 1
+    assert "complete test case objects" in seen[1]["messages"][-1]["content"]
+
+
+def test_trello_runtime_wires_a_cache_bypassing_manual_case_retry(tmp_path, monkeypatch):
+    from backend.api.assistant_api.core import clients
+    from backend.api.assistant_api.core.config import Settings
+    from backend.api.assistant_api.workflow import trello_factory
+
+    calls = []
+    chat_model = ChatOpenAI(model="fake", base_url="http://local.invalid/v1", api_key="test")
+
+    def get_model(settings, *, bypass_cache=False):
+        calls.append(bypass_cache)
+        return chat_model
+
+    monkeypatch.setitem(
+        sys.modules, "backend.api.assistant_api.core.llm", SimpleNamespace(get_llm=get_model)
+    )
+    monkeypatch.setattr(clients, "create_meili_client", lambda: Mock())
+    monkeypatch.setattr(trello_factory, "build_retriever", lambda settings: Mock())
+    settings = Settings(
+        trello_enabled=True, trello_api_key=SecretStr("key"), trello_api_secret=SecretStr("secret"),
+        trello_token=SecretStr("token"), trello_board_id="board",
+        proxy_url="http://proxy", proxy_key=SecretStr("proxy-key"),
+        meili_url="http://meili", meili_key=SecretStr("meili-key"),
+        rag_enabled=True, llm_review_enabled=True, database_path=tmp_path / "workflow.sqlite3",
+        trello_callback_url="https://example.test/trello",
+    )
+
+    runtime = trello_factory.build_trello(settings)
+
+    assert runtime is not None
+    assert calls == [False, True]
 
 
 @pytest.mark.parametrize("failures", [1, 2])

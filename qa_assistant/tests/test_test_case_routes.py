@@ -95,6 +95,20 @@ def test_generation_history_route_is_not_captured_as_a_case_id(tmp_path):
     assert response.json()[0]["case_count"] == 1
 
 
+def test_generation_history_returns_all_warnings(tmp_path):
+    client, store = setup_api(tmp_path)
+    event = BoardEvent("warnings", "card_moved", "card-1", "qa")
+    store.enqueue(event)
+    store.update_job(event.action_id, "processing")
+    warnings = [f"Warning {i}" for i in range(12)]
+    store.save_generation(event.action_id, "TX-107", [], [], warnings=warnings)
+
+    response = client.get("/test-cases/generations")
+
+    assert response.status_code == 200
+    assert response.json()[0]["warnings"] == warnings
+
+
 def test_approval_route_does_not_require_a_duplicate_check(tmp_path):
     client, store = setup_api(tmp_path)
     draft = add_draft(store, "action-1", "card-1", "TX-107", "New case")
@@ -124,3 +138,31 @@ def test_only_an_approver_may_approve_or_link_a_case(tmp_path):
 
     assert (approved.status_code, linked.status_code) == (403, 403)
     assert store.get_case(draft["case_id"])["status"] == "draft"
+
+
+def test_reviewer_outcomes_of_proposed_cases_are_counted(tmp_path):
+    client, store = setup_api(tmp_path)
+    draft = add_draft(store, "action-1", "card-1", "TX-107", "Approved as written")
+    add_draft(store, "action-2", "card-2", "TX-108", "Left as draft")
+    client.post(f"/test-cases/{draft['case_id']}/approve", json={"revision": draft["revision"]})
+
+    assert store.outcome_counts() == {
+        "proposed": 2, "approved_unchanged": 1, "approved_edited": 0,
+        "linked_duplicate": 0, "rejected": 0, "not_approved": 1,
+    }
+
+
+def test_only_an_approver_can_reject_a_draft(tmp_path):
+    client, store = setup_api(tmp_path)
+    draft = add_draft(store, "action-1", "card-1", "TX-107", "Unwanted case")
+    url = f"/test-cases/{draft['case_id']}/reject"
+    body = {"revision": draft["revision"]}
+
+    client.app.dependency_overrides[route.get_approvers] = lambda: {"someone-else"}
+    assert client.post(url, json=body).status_code == 403
+    client.app.dependency_overrides[route.get_approvers] = lambda: {"qa"}
+
+    assert client.post(url, json=body).json()["status"] == "rejected"
+    assert client.post(url, json=body).status_code == 409
+    assert client.post("/test-cases/TC-99/reject", json=body).status_code == 404
+    assert client.get("/test-cases?status=rejected").json()[0]["rejected_by"] == "qa"

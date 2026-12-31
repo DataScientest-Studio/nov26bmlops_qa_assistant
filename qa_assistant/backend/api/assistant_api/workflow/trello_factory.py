@@ -72,7 +72,14 @@ def build_trello(settings: Settings) -> TrelloRuntime | None:
     test_cases = ManualTestCasePipeline(
         store=cases,
         board=board,
-        writer=LLMManualTestCaseWriter(model),
+        writer=LLMManualTestCaseWriter(
+            model,
+            retry_model=(
+                get_llm(settings, bypass_cache=True)
+                if settings.proxy_url is not None and settings.proxy_key is not None
+                else None
+            ),
+        ),
         duplicate_finder=LLMTestCaseDuplicateFinder(model),
         retriever=retriever,
         index=MeilisearchIndex(create_meili_client(), settings.meili_index),

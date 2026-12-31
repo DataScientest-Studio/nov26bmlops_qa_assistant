@@ -14,7 +14,8 @@ def test_cases_page():
     if notice:
         st.success(notice)
     st.caption(
-        "Review and edit each draft, then save your edits or approve it as a new case."
+        "Review and edit each draft, then approve or reject it. Test generation waits "
+        "until every draft of the ticket has a decision."
     )
 
     approved = api_get("/test-cases?status=approved")
@@ -42,6 +43,8 @@ def test_cases_page():
                 summary = "no valid cases"
             elif outcome == "missing_specification":
                 summary = "no referenced specification available"
+            elif outcome == "generation_error":
+                summary = "generation failed"
             elif outcome == "generated_with_warnings":
                 summary = f"{job['case_count']} case(s); review warnings"
             else:
@@ -53,10 +56,15 @@ def test_cases_page():
                 "already_covered",
                 "validation_failed",
                 "missing_specification",
+                "generation_error",
                 "generated_with_warnings",
             }:
                 if job.get("comment"):
                     st.caption(job["comment"])
+            if job.get("warnings"):
+                st.write("All generation warnings:")
+                for warning in job["warnings"]:
+                    st.text(warning)
             if job.get("error_type"):
                 if job["state"] == "uncertain":
                     st.warning(
@@ -183,6 +191,18 @@ def test_cases_page():
             st.session_state.manual_test_case_notice = (
                 "Case approved as a new case. Indexing has been queued automatically."
             )
+            st.session_state["reset_manual_test_case_selection"] = True
+            st.rerun()
+
+    if st.button("Reject draft", key=f"reject-case-{selected_id}"):
+        result = api_post(
+            API_URL,
+            f"/test-cases/{selected_id}/reject",
+            {"revision": draft["revision"]},
+            authenticated=True,
+        )
+        if result is not None:
+            st.session_state.manual_test_case_notice = "Draft rejected."
             st.session_state["reset_manual_test_case_selection"] = True
             st.rerun()
 

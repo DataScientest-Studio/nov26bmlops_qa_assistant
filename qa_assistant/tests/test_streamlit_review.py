@@ -195,6 +195,17 @@ def test_manual_case_can_be_saved_as_new_without_other_review_actions(api):
     assert api.post.call_args.args[0].endswith("/tc-123/approve")
 
 
+def test_manual_case_draft_can_be_rejected(api):
+    app = open_page("Test case review")
+    app.selectbox[0].select("tc-123").run()
+
+    next(item for item in app.button if item.label == "Reject draft").click().run()
+
+    assert not app.exception
+    assert api.post.call_args.args[0].endswith("/tc-123/reject")
+    assert api.post.call_args.kwargs["json"] == {"revision": 1}
+
+
 def test_approval_waits_for_explicit_selection_before_loading_next_draft(api):
     second_case = deepcopy(CASE)
     second_case.update(case_id="tc-456", ticket_id="TX-108")
@@ -263,10 +274,8 @@ def test_recent_generations_show_ticket_id_and_readable_timestamp(api):
     assert any("Approved test cases already cover" in item.value for item in app.caption)
 
 
-def test_recent_generations_explain_missing_specification(api):
-    outcome = "missing_specification"
-    summary = "no referenced specification available"
-    comment = "No referenced specification passages were available."
+def test_recent_generations_show_all_warnings(api):
+    warnings = [f"Warning {i}" for i in range(12)]
     def get(url, headers, timeout):
         if url.endswith("/test-cases/generations"):
             return Response([{
@@ -274,6 +283,41 @@ def test_recent_generations_explain_missing_specification(api):
                 "card_id": "card-1",
                 "ticket_id": "TX-107",
                 "state": "completed",
+                "case_count": 1,
+                "generation_outcome": "generated_with_warnings",
+                "comment": "Some warnings are on the card.",
+                "warnings": warnings,
+                "created_at": "2026-01-01T12:30:00+00:00",
+                "questions": [],
+            }])
+        if "/test-cases?" in url:
+            return Response([])
+        return Response(SUMMARY)
+
+    api.get.side_effect = get
+    app = open_page("Test case review")
+
+    assert not app.exception
+    assert [item.value for item in app.text] == warnings
+
+
+@pytest.mark.parametrize(
+    ("outcome", "state", "summary", "comment"),
+    [
+        ("missing_specification", "completed", "no referenced specification available",
+         "No referenced specification passages were available."),
+        ("generation_error", "failed", "generation failed",
+         "The model response had an invalid format."),
+    ],
+)
+def test_recent_generations_explain_errors(api, outcome, state, summary, comment):
+    def get(url, headers, timeout):
+        if url.endswith("/test-cases/generations"):
+            return Response([{
+                "action_id": "action-1",
+                "card_id": "card-1",
+                "ticket_id": "TX-107",
+                "state": state,
                 "case_count": 0,
                 "generation_outcome": outcome,
                 "comment": comment,
