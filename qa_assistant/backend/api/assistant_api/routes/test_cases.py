@@ -35,6 +35,10 @@ class DuplicateCheckRequest(BaseModel):
     revision: int = Field(gt=0)
 
 
+class RejectionRequest(BaseModel):
+    revision: int = Field(gt=0)
+
+
 class ApprovalRequest(BaseModel):
     revision: int = Field(gt=0)
     reviewed_pool_version: str | None = Field(default=None, min_length=1)
@@ -77,7 +81,7 @@ def get_pipeline() -> ManualTestCasePipeline:
 
 @router.get("")
 def list_cases(
-    status: Literal["draft", "approved", "linked"] | None = None,
+    status: Literal["draft", "approved", "linked", "rejected"] | None = None,
     user: str = Depends(get_current_user),
     store: ManualTestCaseStore = Depends(get_case_store),
 ) -> list[dict]:
@@ -186,6 +190,21 @@ def approve_case(
 ) -> dict:
     try:
         return store.approve(case_id, user, body.revision, body.reviewed_pool_version)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Test case not found.") from exc
+    except CaseConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/{case_id}/reject")
+def reject_case(
+    case_id: str,
+    body: RejectionRequest,
+    user: str = Depends(approver),
+    store: ManualTestCaseStore = Depends(get_case_store),
+) -> dict:
+    try:
+        return store.reject(case_id, user, body.revision)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Test case not found.") from exc
     except CaseConflictError as exc:

@@ -34,8 +34,20 @@ jobs:
           version: "0.9.5"
       - name: Install TaxiFare dependencies
         run: uv sync --frozen --all-groups
-      - name: Run unit tests
-        run: uv run --no-sync pytest -q tests --junitxml=test-results.xml
+      # pytest runs in its own network namespace with only loopback, without sudo or the
+      # docker group to leave it. Dependencies were installed above, with network access.
+      # This is not a sandbox: the tests can still read and write the workspace.
+      - name: Run unit tests without network access
+        run: |
+          sudo -E unshare --net -- bash -c '
+            ip link set lo up
+            if timeout 5 bash -c "exec 3<>/dev/tcp/1.1.1.1/443" 2>/dev/null; then
+              echo "The network is not blocked"; exit 1
+            fi
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+              env HOME="$3" PATH="$4" \
+              uv run --offline --no-sync pytest -q tests --junitxml=test-results.xml
+          ' run "$(id -u)" "$(id -g)" "$HOME" "$PATH"
       - name: Save test results
         if: always()
         uses: actions/upload-artifact@v4
