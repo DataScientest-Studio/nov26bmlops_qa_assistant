@@ -40,6 +40,7 @@ logger = logging.getLogger("qa_assistant.trello_test_cases")
 REFINEMENT_COMPLETED_LABEL = "Refinement_Completed"
 TEST_CASES_GENERATING_LABEL = "TC_Gen_In_Progress"
 TEST_CASES_GENERATED_LABEL = "TC_Gen_Completed"
+TEST_CASES_REVIEWED_LABEL = "TC_Review_Completed"
 REVIEW_ERROR_LABEL = "Review_Error"
 BLOCKED_LABEL = "blocked"
 DUPLICATE_BATCH_SIZE = 20
@@ -127,13 +128,11 @@ class ManualTestCasePipeline:
             return self._apply_label_requests()
 
     def _apply_label_requests(self) -> bool:
-        """Mark cards whose criteria all have an approved case."""
+        """Mark cards whose case review is finished."""
         changed = False
         for request in self.store.label_requests():
             try:
-                card = self.board.card(request["card_id"])
-                if self._all_approved(card, request["ticket_id"]):
-                    self.board.update_labels(card.id, add=(TEST_CASES_GENERATED_LABEL,))
+                self._mark_reviewed(request["card_id"], request["ticket_id"])
             except (OSError, requests.RequestException, TrelloError) as exc:
                 logger.error(
                     "Test case label check failed card_id=%s error_type=%s",
@@ -149,10 +148,43 @@ class ManualTestCasePipeline:
             changed = True
         return changed
 
-    def _all_approved(self, card: Card, ticket_id: str) -> bool:
+    def _mark_reviewed(self, card_id: str, ticket_id: str) -> None:
+        card = self.board.card(card_id)
+        status = self.store.review_status(ticket_id)
+        if TEST_CASES_REVIEWED_LABEL in card.labels or status["drafts"] or status["indexing"]:
+            return
+        if status["failed"]:
+            self.board.add_comment(
+                card.id,
+                f"QA Assistant: indexing failed for {', '.join(status['failed'])}. "
+                "Retry it on the Test Cases page to finish the review.",
+            )
+            return
         criteria = parse_criteria(card.desc)
-        approved = self.store.approved_cases_for_ticket(ticket_id)
-        return bool(criteria) and len(cases_by_criterion(criteria, approved)) == len(criteria)
+        covered = self._approved_criteria(criteria, ticket_id)
+        if not covered:
+            self.board.add_comment(
+                card.id,
+                "QA Assistant: every draft has a decision, but no acceptance criterion has an "
+                "approved case. No tests will be written.",
+            )
+            return
+        self.board.update_labels(card.id, add=(TEST_CASES_REVIEWED_LABEL,))
+        if missing := [key for key in criteria if key not in covered]:
+            self.board.add_comment(
+                card.id,
+                "QA Assistant: test case review completed. No approved case for "
+                f"{', '.join(missing)}; no tests will be written for them.",
+            )
+
+    def _review_complete(self, criteria: dict[str, str], ticket_id: str) -> bool:
+        """The same rule the test step uses: nothing pending and something approved."""
+        status = self.store.review_status(ticket_id)
+        return not any(status.values()) and bool(self._approved_criteria(criteria, ticket_id))
+
+    def _approved_criteria(self, criteria: dict[str, str], ticket_id: str) -> dict:
+        """Criteria with an approved, current case."""
+        return cases_by_criterion(criteria, self.store.approved_cases_for_ticket(ticket_id))
 
     def _process_job(self, job: dict[str, Any], state: str) -> None:
         action_id, card_id = job["action_id"], job["card_id"]
@@ -180,7 +212,12 @@ class ManualTestCasePipeline:
                 self.board.update_labels(
                     card_id,
                     add=(TEST_CASES_GENERATING_LABEL,),
-                    remove=(TEST_CASES_GENERATED_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL),
+                    remove=(
+                        TEST_CASES_GENERATED_LABEL,
+                        TEST_CASES_REVIEWED_LABEL,
+                        REVIEW_ERROR_LABEL,
+                        BLOCKED_LABEL,
+                    ),
                 )
                 generation = self._generate(card, ticket_id)
                 self.store.save_generation(
@@ -296,6 +333,7 @@ class ManualTestCasePipeline:
                                 remove=(
                                     TEST_CASES_GENERATING_LABEL,
                                     TEST_CASES_GENERATED_LABEL,
+                                    TEST_CASES_REVIEWED_LABEL,
                                     BLOCKED_LABEL,
                                 ),
                             )
@@ -303,15 +341,24 @@ class ManualTestCasePipeline:
                             self.board.update_labels(
                                 card_id,
                                 add=(BLOCKED_LABEL,),
-                                remove=(TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL),
+                                remove=(
+                                    TEST_CASES_GENERATING_LABEL,
+                                    TEST_CASES_GENERATED_LABEL,
+                                    TEST_CASES_REVIEWED_LABEL,
+                                ),
                             )
                         else:
-                            # Drafts are not approval: the label waits until every
-                            # criterion has an approved case.
-                            done = self._all_approved(card, job["ticket_id"])
+                            # Generated is not reviewed: that label follows an approval.
+                            # Earlier approvals may already satisfy it.
+                            reviewed = self._review_complete(
+                                parse_criteria(card.desc), job["ticket_id"]
+                            )
                             self.board.update_labels(
                                 card_id,
-                                add=(TEST_CASES_GENERATED_LABEL,) if done else (),
+                                add=(
+                                    TEST_CASES_GENERATED_LABEL,
+                                    *((TEST_CASES_REVIEWED_LABEL,) if reviewed else ()),
+                                ),
                                 remove=(TEST_CASES_GENERATING_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL),
                             )
                     else:
@@ -498,14 +545,22 @@ def _validate_generated_cases(
         elif normalized_text(case.criterion) != normalized_text(canonical_text):
             reason = f"criterion text does not match {criterion_id}"
         else:
-            basis_lines = [_source_line(line) for line in case.basis.splitlines() if line.strip()]
-            if normalized_text(canonical_text) not in basis_lines:
-                reason = f"basis does not quote the canonical text of {criterion_id}"
+            # A section title names a topic but states no behaviour, so it is not evidence.
+            basis_lines = [
+                _source_line(line) for line in case.basis.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+            if not basis_lines:
+                reason = "basis quotes only a specification heading"
             elif any(
                 line != normalized_text(canonical_text) and line not in specification_lines
                 for line in basis_lines
             ):
                 reason = "basis includes text outside the ticket and referenced specification"
+            elif normalized_text(canonical_text) not in basis_lines:
+                # Models often quote only the specification. The criterion itself is
+                # already checked above, so it is added rather than losing the case.
+                case = case.model_copy(update={"basis": f"{canonical_text}\n{case.basis}"})
 
         if reason is None:
             for literal in ERROR_LITERAL_PATTERN.findall(
