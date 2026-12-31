@@ -241,20 +241,23 @@ class ManualTestCasePipeline:
                 OpenAIError,
             ) as exc:
                 if isinstance(exc, StructuredOutputValidationError):
-                    self.store.update_job(
-                        action_id,
-                        "ready_comment",
-                        comment=(
-                            "QA Assistant: manual test case generation failed. The model response "
-                            "did not match the required test case format. No drafts were created. "
-                            "Check the assistant logs, then move the card from To Do to "
-                            "In Progress to retry."
-                        ),
-                        generation_outcome="generation_error",
-                        error_type=type(exc).__name__,
+                    detail = (
+                        "The model response did not match the required test case format. "
+                        "No drafts were created."
                     )
                 else:
-                    self.store.update_job(action_id, "failed", error_type=type(exc).__name__)
+                    detail = f"Generation failed with {type(exc).__name__}."
+                self.store.update_job(
+                    action_id,
+                    "ready_comment",
+                    comment=(
+                        f"QA Assistant: manual test case generation failed. {detail} "
+                        "Check the assistant logs, then move the card from To Do to "
+                        "In Progress to retry."
+                    ),
+                    generation_outcome="generation_error",
+                    error_type=type(exc).__name__,
+                )
                 try:
                     self.board.update_labels(
                         card_id,
@@ -274,6 +277,17 @@ class ManualTestCasePipeline:
                 )
             return
         if state == "commenting":
+            if (
+                job.get("generation_outcome") == "generation_error"
+                and self.store.newer_exists(action_id, card_id)
+            ):
+                self.store.update_job(action_id, "failed")
+                logger.info(
+                    "Manual test case comment skipped for newer action action_id=%s card_id=%s",
+                    action_id,
+                    card_id,
+                )
+                return
             try:
                 self.board.add_comment(card_id, job["comment"] or "")
             except (ValueError, OSError, requests.RequestException, TrelloError) as exc:

@@ -912,7 +912,8 @@ how to retry the transition.
 If the model returns an invalid structured response, the assistant retries once with
 format guidance and, when using LiteLLM, bypasses cache reads for that retry. If the
 second response is also invalid, no drafts are created and the card receives an error
-comment. When comment delivery is uncertain, inspect the card before retrying.
+comment. For other caught generation errors, the assistant also attempts to post an error
+comment with retry guidance. When comment delivery is uncertain, inspect the card before retrying.
 
 QA reviews each draft in Streamlit and can save edits, approve it as a new case or reject
 it. Only users listed in `TEST_CASE_APPROVERS` (or `MAINTAINERS` when that is empty) may
