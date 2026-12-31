@@ -125,6 +125,7 @@ def render_cases(counts: dict[str, int]) -> str:
         f"{counts['approved_unchanged']} approved unchanged, "
         f"{counts['approved_edited']} approved after an edit, "
         f"{counts['linked_duplicate']} linked as duplicate, "
+        f"{counts['rejected']} rejected, "
         f"{counts['not_approved']} not approved."
     )
 

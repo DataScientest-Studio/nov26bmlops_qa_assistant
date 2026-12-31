@@ -134,5 +134,21 @@ def test_reviewer_outcomes_of_proposed_cases_are_counted(tmp_path):
 
     assert store.outcome_counts() == {
         "proposed": 2, "approved_unchanged": 1, "approved_edited": 0,
-        "linked_duplicate": 0, "not_approved": 1,
+        "linked_duplicate": 0, "rejected": 0, "not_approved": 1,
     }
+
+
+def test_only_an_approver_can_reject_a_draft(tmp_path):
+    client, store = setup_api(tmp_path)
+    draft = add_draft(store, "action-1", "card-1", "TX-107", "Unwanted case")
+    url = f"/test-cases/{draft['case_id']}/reject"
+    body = {"revision": draft["revision"]}
+
+    client.app.dependency_overrides[route.get_approvers] = lambda: {"someone-else"}
+    assert client.post(url, json=body).status_code == 403
+    client.app.dependency_overrides[route.get_approvers] = lambda: {"qa"}
+
+    assert client.post(url, json=body).json()["status"] == "rejected"
+    assert client.post(url, json=body).status_code == 409
+    assert client.post("/test-cases/TC-99/reject", json=body).status_code == 404
+    assert client.get("/test-cases?status=rejected").json()[0]["rejected_by"] == "qa"

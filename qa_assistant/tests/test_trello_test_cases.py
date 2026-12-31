@@ -1,3 +1,4 @@
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -205,7 +206,7 @@ def test_trello_transition_generates_stored_cases_and_only_a_summary_comment(tmp
     assert len(board.comments) == 1  # nothing is missing, so there is nothing to add
 
 
-def test_one_approved_case_completes_the_review_and_names_the_rest_once(tmp_path):
+def test_a_finished_review_names_the_criteria_without_a_case_once(tmp_path):
     board = MemoryBoard(labels=(TEST_CASES_GENERATED_LABEL, TEST_CASES_REVIEWED_LABEL))
     card = Card(
         id="card-107", name="TX-107: Ingestion", desc=FULL_TX107_DESCRIPTION,
@@ -224,7 +225,7 @@ def test_one_approved_case_completes_the_review_and_names_the_rest_once(tmp_path
 
     assert TEST_CASES_REVIEWED_LABEL in board.card(card.id).labels
     assert [text for _, text in board.comments] == [
-        "QA Assistant: test case review completed. No approved case yet for "
+        "QA Assistant: test case review completed. No approved case for "
         "AC-107-2, AC-107-3; no tests will be written for them."
     ]
 
@@ -564,3 +565,115 @@ def test_a_specification_heading_alone_is_not_evidence(basis, accepted):
     )
 
     assert bool(cases) is accepted and bool(warnings) is not accepted
+
+
+def review_setup(tmp_path, *cases):
+    """A card in progress with one stored draft per case."""
+    board = MemoryBoard(labels=(TEST_CASES_GENERATED_LABEL, TEST_CASES_REVIEWED_LABEL))
+    card = Card(
+        id="card-107", name="TX-107: Ingestion", desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress", labels=("Refinement_Completed",), attachments=(),
+    )
+    board.add_card(card)
+    pipeline, store, _, index = make_pipeline(tmp_path, board, FakeWriter())
+    store.enqueue(BoardEvent("drafts", "card_moved", card.id, "qa"))
+    store.update_job("drafts", "processing")
+    store.save_generation("drafts", "TX-107", list(cases), [])
+    store.update_job("drafts", "completed")
+    drafts = sorted(store.list_cases("draft"), key=lambda item: item["case_id"])
+    return board, card, pipeline, store, index, drafts
+
+
+def drain(pipeline):
+    while pipeline.run_once():
+        pass
+
+
+def decide(store, draft, action="approve"):
+    getattr(store, action)(draft["case_id"], "qa", draft["revision"])
+
+
+def test_review_is_complete_only_when_every_draft_has_a_decision(tmp_path):
+    board, card, pipeline, store, _, drafts = review_setup(
+        tmp_path,
+        case_for("AC-107-1", AC107_1, title="Invalid month"),
+        case_for("AC-107-1", AC107_1, title="Limit under 100"),
+        case_for("AC-107-2", AC107_2, title="Ingest twice"),
+    )
+
+    for draft in drafts[:2]:
+        decide(store, draft)
+        drain(pipeline)
+        assert TEST_CASES_REVIEWED_LABEL not in board.card(card.id).labels
+        assert board.comments == []
+
+    decide(store, drafts[2], "reject")
+    drain(pipeline)
+
+    assert TEST_CASES_REVIEWED_LABEL in board.card(card.id).labels
+    assert [item["case_id"] for item in store.list_cases("rejected")] == [drafts[2]["case_id"]]
+    assert [text for _, text in board.comments] == [
+        "QA Assistant: test case review completed. No approved case for "
+        "AC-107-2, AC-107-3; no tests will be written for them."
+    ]
+
+
+def test_review_waits_for_indexing_and_reports_a_failure(tmp_path):
+    board, card, pipeline, store, index, drafts = review_setup(
+        tmp_path, case_for("AC-107-1", AC107_1),
+    )
+
+    def broken(chunks):
+        raise OSError("search is down")
+
+    working, index.upsert = index.upsert, broken
+    decide(store, drafts[0])
+    drain(pipeline)
+
+    assert TEST_CASES_REVIEWED_LABEL not in board.card(card.id).labels
+    assert "indexing failed for TC-01" in board.comments[-1][1]
+
+    index.upsert = working
+    assert store.retry_index(drafts[0]["case_id"])
+    drain(pipeline)
+
+    assert TEST_CASES_REVIEWED_LABEL in board.card(card.id).labels
+
+
+def test_rejecting_every_draft_leaves_the_review_label_off(tmp_path):
+    board, card, pipeline, store, _, drafts = review_setup(
+        tmp_path, case_for("AC-107-1", AC107_1),
+    )
+
+    decide(store, drafts[0], "reject")
+    drain(pipeline)
+
+    assert TEST_CASES_REVIEWED_LABEL not in board.card(card.id).labels
+    assert "no acceptance criterion has an approved case" in board.comments[-1][1]
+    with pytest.raises(ValueError):
+        decide(store, drafts[0])
+
+
+def test_a_database_from_before_rejection_is_upgraded_in_place(tmp_path):
+    _, _, _, store, _, drafts = review_setup(tmp_path, case_for("AC-107-1", AC107_1))
+    path = tmp_path / "workflow.sqlite3"
+    with sqlite3.connect(path) as db:
+        created = db.execute(
+            "SELECT sql FROM sqlite_master WHERE name='manual_test_cases'"
+        ).fetchone()[0]
+        old = created.replace(", 'rejected'", "").replace(",\n    rejected_by TEXT", "")
+        assert old != created and "rejected" not in old
+        # Keep the other tables' references on the name, not on the renamed table.
+        db.execute("PRAGMA legacy_alter_table=ON")
+        db.execute("ALTER TABLE manual_test_cases RENAME TO current_cases")
+        db.execute(old.replace('"manual_test_cases"', "manual_test_cases"))
+        names = ", ".join(row[1] for row in db.execute("PRAGMA table_info(manual_test_cases)"))
+        db.execute(f"INSERT INTO manual_test_cases ({names}) SELECT {names} FROM current_cases")
+        db.execute("DROP TABLE current_cases")
+
+    upgraded = ManualTestCaseStore(Database(path))
+    upgraded.reject(drafts[0]["case_id"], "qa", drafts[0]["revision"])
+
+    assert [item["status"] for item in upgraded.list_cases()] == ["rejected"]
+    with sqlite3.connect(path) as db:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []

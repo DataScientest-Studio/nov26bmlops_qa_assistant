@@ -832,7 +832,8 @@ ticket-review flow remains controlled by `TRELLO_REVIEW_ENABLED`.
 
 When a card moves from the configured `In Progress` list to `Ready for test`, the
 assistant writes pytest tests from the ticket's **approved manual test cases**. The card
-needs `Refinement_Completed`, exactly one GitHub pull request attachment and at least one
+needs `Refinement_Completed`, exactly one GitHub pull request attachment, a finished case
+review (no draft without a decision, every approved case indexed) and at least one
 criterion with an approved case. When something is missing, the card gets a comment that
 says what; nothing is generated. No extra label is needed.
 
@@ -848,7 +849,9 @@ or specification. Every test is marked for traceability:
 ```
 
 An extra test has `case: none` and a comment with the reason. Criteria without an approved
-case, and approved cases that got no test, are listed in the pull request and on the card.
+case, and approved cases that no test is marked with, are listed in the pull request and on
+the card. When the model puts several tests in one answer item, it is asked once to separate
+them; if it does not, the tests are kept and marked for the reviewer to check.
 A case counts for a criterion only while the criterion keeps the text it was approved for.
 
 Each criterion is a separate model request, limited to `TEST_REQUEST_BYTES` bytes
@@ -889,9 +892,11 @@ sent for generation. If all criteria are covered, no draft is created, the card 
 explanatory comment.
 
 `TC_Gen_Completed` means generation succeeded and its comment is on the card: the drafts
-are ready for review. `TC_Review_Completed` means at least one current criterion has an
-approved case, which is also what the test step requires. The card comment then lists the
-criteria that still have none. Both labels are removed when generation starts again.
+are ready for review. `TC_Review_Completed` means every draft of the ticket has a decision
+(approved, linked as duplicate or rejected), every approved case is indexed and at least one
+current criterion has an approved case. The test step requires the same. The card comment
+then lists the criteria that have no approved case; it also reports a failed indexing job,
+or a review that approved nothing. Both labels are removed when generation starts again.
 
 Generated cases must use an exact ticket criterion ID and text and cite the criterion in
 their basis. Invalid cases are excluded; valid cases are retained and Trello receives a
@@ -904,9 +909,9 @@ receives a short comment with the case count and an instruction to use the Strea
 **Test case review** page. Without `Refinement_Completed`, generation is skipped and the comment explains
 how to retry the transition.
 
-QA reviews each draft in Streamlit and can save edits or approve it as a new case. Only users
-listed in `TEST_CASE_APPROVERS` (or `MAINTAINERS` when that is empty) may approve or link a
-case; with neither set, approval is refused.
+QA reviews each draft in Streamlit and can save edits, approve it as a new case or reject
+it. Only users listed in `TEST_CASE_APPROVERS` (or `MAINTAINERS` when that is empty) may
+approve, link or reject a case; with neither set, these actions are refused.
 Streamlit does not provide similar-case checking or ticket-linking actions. The approved-case
 table continues to show ticket IDs already associated with each case. Recent generations
 show the ticket ID and generation time.
@@ -915,8 +920,8 @@ shows the case ID, title, linked tickets, indexing status, and any indexing erro
 Approval automatically queues Meilisearch indexing; the index status is visible in the
 page and failed indexing can be retried there. Approved cases are included in the lexical
 and TEI hybrid RAG index. Ticket generation uses approved cases associated with the same
-ticket directly from SQLite for coverage and context, so generation does not wait for the
-index.
+ticket directly from SQLite for coverage and context, so case generation does not wait for
+the index. Test generation does.
 
 To clear manual test-case data from SQLite and Meilisearch for a fresh test run, start the
 RAG profile and run `make flush-test-cases`. The command asks for the exact confirmation

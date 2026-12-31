@@ -116,6 +116,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         drafts = store.list_cases("draft")
         for draft in drafts:
             store.approve(draft["case_id"], "evaluation", draft["revision"])
+        while cases.run_once():  # indexing must finish before tests are written
+            pass
 
         board.add_card(Card(card.id, card.name, card.desc, "Ready for test",
                             board.card(card.id).labels, card.attachments))

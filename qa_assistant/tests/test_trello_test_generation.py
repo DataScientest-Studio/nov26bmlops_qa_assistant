@@ -54,6 +54,10 @@ class FakeCases:
     def __init__(self):
         self.items = [approved_case("AC-107-1"), approved_case("AC-107-2")]
         self.asked = []
+        self.status = {"drafts": [], "indexing": [], "failed": []}
+
+    def review_status(self, ticket_id):
+        return self.status
 
     def approved_cases_for_ticket(self, ticket_id):
         self.asked.append(ticket_id)
@@ -186,7 +190,7 @@ def test_ticket_ac_diff_and_retrieval_context_go_directly_to_test_writer(setup):
     ]
     content = setup.pulls.published[0]["files"]["tests/test_tx_107_acceptance_criteria.py"]
     assert "# ticket: TX-107 criterion: AC-107-1 case: TC-01 report: " in content
-    assert "Approved cases without a test: TC-02" in setup.pulls.published[0]["body"]
+    assert "No generated test is marked with: TC-02." in setup.pulls.published[0]["body"]
     assert "Refinement_Completed" in setup.board.card("c1").labels
     assert "Test_Gen_Completed" in setup.board.card("c1").labels
     assert "Test_Gen_In_Progress" not in setup.board.card("c1").labels
@@ -859,3 +863,57 @@ def test_refused_code_is_corrected_once_and_checked_again(setup):
     assert setup.automation.handle(setup.event) == "tests_ready"
     content = "".join(setup.pulls.published[0]["files"].values())
     assert "exec" not in content and "test_month_outside_range_is_rejected" in content
+
+
+@pytest.mark.parametrize("state", ["drafts", "indexing", "failed"])
+def test_nothing_is_generated_while_the_case_review_is_unfinished(setup, state):
+    setup.cases.status[state] = ["TC-09"]
+
+    assert setup.automation.handle(setup.event) == "not_ready"
+
+    assert setup.writer.calls == [] and setup.pulls.published == []
+    assert "TC-09" in setup.board.comments[-1][1]
+
+
+SHARED = (
+    "def test_invalid_month():\n    assert 13 > 12\n\n\n"
+    "def test_small_limit():\n    assert 50 < 100\n"
+)
+
+
+class SharedBlockWriter:
+    """Puts two tests in one item first; separates them when asked, if told to."""
+
+    def __init__(self, separates):
+        self.separates, self.calls = separates, []
+
+    def write(self, data):
+        self.calls.append(data)
+        parts = SHARED.split("\n\n\n")
+        if "problems_to_fix" in data and self.separates:
+            tests = [("TC-01", parts[0]), ("TC-02", parts[1])]
+        else:
+            tests = [("TC-01", SHARED)]
+        return GeneratedCriterionTests(imports=[], left_out=[], tests=[
+            {"criterion_id": "AC-107-1", "case_id": case_id, "code": code}
+            for case_id, code in tests
+        ])
+
+
+@pytest.mark.parametrize("separates", [True, False])
+def test_each_test_is_marked_even_when_the_model_shares_one_item(setup, separates):
+    setup.cases.items = [approved_case("AC-107-1"), approved_case("AC-107-1", "TC-02")]
+    writer = SharedBlockWriter(separates)
+    setup.automation._tests = writer
+
+    assert setup.automation.handle(setup.event) == "tests_ready"
+
+    published = setup.pulls.published[0]
+    content = published["files"]["tests/test_tx_107_acceptance_criteria.py"]
+    ast.parse(content)
+    assert len(writer.calls) == 2
+    assert content.count("# aigen\n") == 2
+    assert content.count("def test_") == 2
+    assert ("case: TC-02" in content) is separates
+    assert ("check which case it follows" in content) is not separates
+    assert ("No generated test is marked with: TC-02" in published["body"]) is not separates

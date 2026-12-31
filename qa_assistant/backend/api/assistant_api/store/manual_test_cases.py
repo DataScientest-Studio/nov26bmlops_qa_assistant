@@ -428,6 +428,58 @@ class ManualTestCaseStore:
             )
         return result
 
+    def review_status(self, ticket_id: str) -> dict[str, list[str]]:
+        """What still stands between the ticket's cases and test generation."""
+        linked = (
+            "(ticket_id=? OR EXISTS (SELECT 1 FROM manual_test_case_links l "
+            "WHERE l.case_id=manual_test_cases.case_id AND l.ticket_id=?))"
+        )
+        with self._database.transaction() as db:
+            drafts = db.execute(
+                "SELECT case_id FROM manual_test_cases "
+                "WHERE status='draft' AND ticket_id=? ORDER BY case_id",
+                (ticket_id,),
+            ).fetchall()
+            approved = db.execute(
+                "SELECT case_id, index_state FROM manual_test_cases "
+                f"WHERE status='approved' AND {linked} ORDER BY case_id",
+                (ticket_id, ticket_id),
+            ).fetchall()
+        return {
+            "drafts": [row["case_id"] for row in drafts],
+            "indexing": [
+                row["case_id"] for row in approved
+                if row["index_state"] not in ("indexed", "failed")
+            ],
+            "failed": [row["case_id"] for row in approved if row["index_state"] == "failed"],
+        }
+
+    def reject(self, case_id: str, actor: str, expected_revision: int) -> dict[str, Any]:
+        now = utc_now()
+        with self._database.transaction(write=True) as db:
+            row = db.execute(
+                "SELECT status, revision, source_card_id, ticket_id FROM manual_test_cases "
+                "WHERE case_id=?",
+                (case_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(case_id)
+            if row["status"] != "draft" or row["revision"] != expected_revision:
+                raise CaseConflictError("The case changed or is no longer awaiting review; reload it.")
+            db.execute(
+                "UPDATE manual_test_cases SET status='rejected', rejected_by=?, updated_at=? "
+                "WHERE case_id=?",
+                (actor, now, case_id),
+            )
+            db.execute(
+                "DELETE FROM manual_test_case_duplicate_reviews WHERE case_id=?",
+                (case_id,),
+            )
+            _request_label_check(db, row["source_card_id"], row["ticket_id"])
+        result = self.get_case(case_id)
+        assert result is not None
+        return result
+
     def outcome_counts(self) -> dict[str, int]:
         """What reviewers did with the generated cases. An edit raises the revision."""
         with self._database.transaction() as db:
@@ -437,12 +489,13 @@ class ManualTestCaseStore:
             ).fetchall()
         counts = dict.fromkeys(
             ("proposed", "approved_unchanged", "approved_edited", "linked_duplicate",
-             "not_approved"), 0
+             "rejected", "not_approved"), 0
         )
         for row in rows:
             key = {
                 "approved": "approved_edited" if row["edited"] else "approved_unchanged",
                 "linked": "linked_duplicate",
+                "rejected": "rejected",
                 "draft": "not_approved",
             }[row["status"]]
             counts[key] += row["n"]
@@ -663,6 +716,13 @@ class ManualTestCaseStore:
                 "UPDATE manual_test_cases SET index_state=?, index_error_type=?, updated_at=? WHERE case_id=?",
                 (state, error_type, now, case_id),
             )
+            # Every card waiting for this case is checked again.
+            for row in db.execute(
+                "SELECT source_card_id AS card_id, ticket_id FROM manual_test_cases WHERE case_id=? "
+                "UNION SELECT card_id, ticket_id FROM manual_test_case_links WHERE case_id=?",
+                (case_id, case_id),
+            ).fetchall():
+                _request_label_check(db, row["card_id"], row["ticket_id"])
 
     def retry_index(self, case_id: str) -> bool:
         now = utc_now()

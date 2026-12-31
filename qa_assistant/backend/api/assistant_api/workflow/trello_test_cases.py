@@ -128,7 +128,7 @@ class ManualTestCasePipeline:
             return self._apply_label_requests()
 
     def _apply_label_requests(self) -> bool:
-        """Mark cards whose review produced an approved case the test step can use."""
+        """Mark cards whose case review is finished."""
         changed = False
         for request in self.store.label_requests():
             try:
@@ -150,20 +150,40 @@ class ManualTestCasePipeline:
 
     def _mark_reviewed(self, card_id: str, ticket_id: str) -> None:
         card = self.board.card(card_id)
+        status = self.store.review_status(ticket_id)
+        if TEST_CASES_REVIEWED_LABEL in card.labels or status["drafts"] or status["indexing"]:
+            return
+        if status["failed"]:
+            self.board.add_comment(
+                card.id,
+                f"QA Assistant: indexing failed for {', '.join(status['failed'])}. "
+                "Retry it on the Test Cases page to finish the review.",
+            )
+            return
         criteria = parse_criteria(card.desc)
         covered = self._approved_criteria(criteria, ticket_id)
-        if not covered or TEST_CASES_REVIEWED_LABEL in card.labels:
+        if not covered:
+            self.board.add_comment(
+                card.id,
+                "QA Assistant: every draft has a decision, but no acceptance criterion has an "
+                "approved case. No tests will be written.",
+            )
             return
         self.board.update_labels(card.id, add=(TEST_CASES_REVIEWED_LABEL,))
         if missing := [key for key in criteria if key not in covered]:
             self.board.add_comment(
                 card.id,
-                "QA Assistant: test case review completed. No approved case yet for "
+                "QA Assistant: test case review completed. No approved case for "
                 f"{', '.join(missing)}; no tests will be written for them.",
             )
 
+    def _review_complete(self, criteria: dict[str, str], ticket_id: str) -> bool:
+        """The same rule the test step uses: nothing pending and something approved."""
+        status = self.store.review_status(ticket_id)
+        return not any(status.values()) and bool(self._approved_criteria(criteria, ticket_id))
+
     def _approved_criteria(self, criteria: dict[str, str], ticket_id: str) -> dict:
-        """The same rule the test step uses: criteria with an approved, current case."""
+        """Criteria with an approved, current case."""
         return cases_by_criterion(criteria, self.store.approved_cases_for_ticket(ticket_id))
 
     def _process_job(self, job: dict[str, Any], state: str) -> None:
@@ -301,7 +321,7 @@ class ManualTestCasePipeline:
                         else:
                             # Generated is not reviewed: that label follows an approval.
                             # Earlier approvals may already satisfy it.
-                            reviewed = self._approved_criteria(
+                            reviewed = self._review_complete(
                                 parse_criteria(card.desc), job["ticket_id"]
                             )
                             self.board.update_labels(

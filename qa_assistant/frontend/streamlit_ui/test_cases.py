@@ -14,7 +14,8 @@ def test_cases_page():
     if notice:
         st.success(notice)
     st.caption(
-        "Review and edit each draft, then save your edits or approve it as a new case."
+        "Review and edit each draft, then approve or reject it. Test generation waits "
+        "until every draft of the ticket has a decision."
     )
 
     approved = api_get("/test-cases?status=approved")
@@ -180,6 +181,18 @@ def test_cases_page():
             st.session_state.manual_test_case_notice = (
                 "Case approved as a new case. Indexing has been queued automatically."
             )
+            st.session_state["reset_manual_test_case_selection"] = True
+            st.rerun()
+
+    if st.button("Reject draft", key=f"reject-case-{selected_id}"):
+        result = api_post(
+            API_URL,
+            f"/test-cases/{selected_id}/reject",
+            {"revision": draft["revision"]},
+            authenticated=True,
+        )
+        if result is not None:
+            st.session_state.manual_test_case_notice = "Draft rejected."
             st.session_state["reset_manual_test_case_selection"] = True
             st.rerun()
 
