@@ -61,6 +61,12 @@ def test_litellm_langsmith_callbacks_are_configured():
     assert "langsmith" in settings["failure_callback"]
 
 
+def test_litellm_uses_shared_langsmith_endpoint_unless_overridden():
+    assert compose["litellm"]["environment"]["LANGSMITH_BASE_URL"] == (
+        "${LANGSMITH_BASE_URL:-${LANGSMITH_ENDPOINT:-https://api.smith.langchain.com}}"
+    )
+
+
 def test_prometheus_scrapes_unpublished_litellm_metrics_without_master_key():
     settings = litellm["litellm_settings"]
     assert "prometheus" in settings["callbacks"]
@@ -74,6 +80,17 @@ def test_prometheus_scrapes_unpublished_litellm_metrics_without_master_key():
     assert all(str(port).rsplit(":", 1)[-1] != "4001" for port in compose["litellm"]["ports"])
     assert "secrets" not in compose["prometheus"]
     assert "PROXY_KEY" not in compose["prometheus"].get("environment", {})
+
+
+def test_redis_metrics_use_an_unpublished_fixed_target_exporter():
+    exporter = compose["redis-exporter"]
+    assert exporter["profiles"] == ["monitoring"]
+    assert "ports" not in exporter
+    assert exporter["environment"]["REDIS_ADDR"] == "redis://redis:6379"
+    assert exporter["environment"]["REDIS_EXPORTER_DISABLE_SCRAPE_ENDPOINT"] == "true"
+    monitoring = yaml.safe_load((ROOT / "monitoring" / "prometheus.yml").read_text())
+    target = next(job for job in monitoring["scrape_configs"] if job["job_name"] == "redis-exporter")
+    assert target["static_configs"] == [{"targets": ["redis-exporter:9121"]}]
 
 
 @pytest.mark.parametrize(

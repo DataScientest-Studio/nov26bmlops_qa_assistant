@@ -138,8 +138,11 @@ def generate(now: int, incident: bool = False) -> str:
 
         broken = incident and at >= now - INCIDENT_SECONDS
 
-        for job in ("qa-assistant-api", "meilisearch", "tei", "cadvisor"):
+        for job in ("qa-assistant-api", "meilisearch", "tei", "cadvisor", "redis-exporter"):
             series.set("up", int(not (broken and job in ("qa-assistant-api", "tei"))), at, job=job)
+        series.set("redis_up", 1, at, job="redis-exporter")
+        series.add("redis_keyspace_hits_total", events(2.0 * load), at, job="redis-exporter")
+        series.add("redis_keyspace_misses_total", events(0.7 * load), at, job="redis-exporter")
 
         for method, route, status, rate, seconds in HTTP:
             if broken and status == "500":

@@ -27,7 +27,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Container CPU (cores)",
-      "description": "Per-container metrics require Linux host cgroups. Docker Desktop for macOS may expose only the root series, leaving this panel empty.",
+      "description": "Per-container metrics require runtime sockets and cgroup access. If cAdvisor exposes only the root series, this panel is empty.",
       "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [{ "refId": "A", "expr": "sum by (container_label_com_docker_compose_service) (rate(container_cpu_usage_seconds_total{container_label_com_docker_compose_service!=\"\"}[$__rate_interval]))", "legendFormat": "{{container_label_com_docker_compose_service}}" }]
@@ -36,7 +36,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Container memory (working set)",
-      "description": "Per-container metrics require Linux host cgroups. Docker Desktop for macOS may expose only the root series, leaving this panel empty.",
+      "description": "Per-container metrics require runtime sockets and cgroup access. If cAdvisor exposes only the root series, this panel is empty.",
       "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": { "defaults": { "unit": "bytes" } },
@@ -123,6 +123,35 @@
       "targets": [
         { "refId": "A", "expr": "sum by (exception_class) (rate(litellm_proxy_failed_requests_metric_total[$__rate_interval]))", "legendFormat": "{{exception_class}}" }
       ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Redis keyspace hits and misses per second",
+      "description": "Redis-wide key lookups from all clients and databases, not LiteLLM request counts. In-memory cache hits and bypassed requests do not reach Redis.",
+      "gridPos": { "x": 0, "y": 36, "w": 16, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" } },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(redis_keyspace_hits_total{job=\"redis-exporter\"}[$__rate_interval]))", "legendFormat": "Redis hits" },
+        { "refId": "B", "expr": "sum(rate(redis_keyspace_misses_total{job=\"redis-exporter\"}[$__rate_interval]))", "legendFormat": "Redis misses" }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Redis connection",
+      "description": "Whether redis-exporter can connect to Redis. Check the scrape target if this panel has no data.",
+      "gridPos": { "x": 16, "y": 36, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [{ "type": "value", "options": { "0": { "text": "DOWN" }, "1": { "text": "UP" } } }],
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] }
+        }
+      },
+      "options": { "colorMode": "background" },
+      "targets": [{ "refId": "A", "expr": "redis_up{job=\"redis-exporter\"}", "legendFormat": "Redis", "instant": true }]
     }
   ]
 }

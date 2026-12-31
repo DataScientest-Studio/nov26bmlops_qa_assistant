@@ -161,7 +161,10 @@ the template inside `qa_assistant/` for the assistant.
    send prompts and responses (ticket text, specification passages and test
    code) to LangSmith; consider their sensitivity. Set `LANGSMITH_TRACING=false`
    to disable both. Compose also aligns the legacy tracing flags with this
-   setting. Recreate both services after changing the flag:
+   setting. Set `LANGSMITH_ENDPOINT` to the API URL for your LangSmith region;
+   for EU use `https://eu.api.smith.langchain.com`. LiteLLM uses the same URL
+   unless `LANGSMITH_BASE_URL` is explicitly set as an override. Recreate both
+   services after changing tracing or endpoint settings:
    `docker compose up -d --no-deps litellm assistant`. Unset defaults to false.
 
    LiteLLM's `detect_prompt_injection` callback applies a local, heuristic
@@ -1142,7 +1145,8 @@ requested model name.
 ### Optional monitoring
 
 Set `GRAFANA_ADMIN_PASSWORD` in `.env`, start the application with `make up`,
-then run `make monitoring`. It starts Grafana, Prometheus and cAdvisor:
+then run `make monitoring`. It starts Grafana, Prometheus, cAdvisor and a Redis
+metrics exporter:
 
 | UI         | Address                                        | Login                                |
 | ---------- | ---------------------------------------------- | ------------------------------------ |
@@ -1170,7 +1174,14 @@ After upgrading an already running stack to this configuration, recreate
 LiteLLM and Prometheus so they pick up the new listener and scrape target:
 `docker compose up -d --no-deps litellm`, then
 `docker compose --profile monitoring up -d --no-deps --force-recreate prometheus`.
-Recreating LiteLLM briefly interrupts model requests.
+Run `make monitoring` to start the Redis exporter and the other monitoring
+services. Recreating LiteLLM briefly interrupts model requests.
+
+The separate Redis panels show Redis-wide keyspace hits and misses across all
+clients and databases, plus whether the exporter can reach Redis. These are
+key lookups, not LiteLLM request counts: LiteLLM's in-memory cache hits and
+bypassed requests do not reach Redis. The exporter publishes no host port and
+its dynamic `/scrape` endpoint is disabled.
 
 Grafana loads its data source, dashboards and alert rules from
 [`monitoring/grafana/`](monitoring/grafana/):
@@ -1178,7 +1189,7 @@ Grafana loads its data source, dashboards and alert rules from
 - **QA Assistant**: HTTP requests and latency, LLM calls, duration, tokens,
   cost and fallbacks, reviews and RAG searches.
 - **Infrastructure**: scrape targets, LiteLLM cache hits/misses and failed
-  requests, container CPU and memory, TEI and Meilisearch.
+  requests, Redis keyspace metrics, container CPU and memory, TEI and Meilisearch.
 - **Alerts**: assistant API down, HTTP 5xx ratio above 5%, LLM error ratio above
   20%, p95 LLM duration above 30 seconds, estimated LLM cost above 1 USD in 24
   hours, and Meilisearch or TEI going down. Alerts appear under **Alerting** in
@@ -1213,9 +1224,11 @@ experimental metrics and creates a key that can only read them.
 cAdvisor mounts the Docker and containerd sockets, which give control of Docker.
 It publishes no port, but skip `make monitoring` on a shared host.
 Per-container CPU and memory require host cgroup and runtime data. Docker Desktop
-for macOS may expose only the root series, leaving these panels empty; verify
-container-level metrics on Linux before relying on them. The dashboard does not
-mount the host root or Docker data directory to work around this limitation.
+for macOS can provide per-container metrics with the configured Docker and
+containerd sockets, but availability depends on the runtime. If either socket
+is unavailable, cAdvisor may expose only the root series and leave these panels
+empty. Verify the series on your platform before relying on them. The dashboard
+does not mount the host root or Docker data directory to work around this.
 
 The assistant's `/metrics` is unauthenticated and contains aggregate counts.
 HTTP request metrics and completed review outcomes are recorded, as are LLM

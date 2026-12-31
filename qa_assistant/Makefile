@@ -147,7 +147,7 @@ logs:
 
 # Grafana dashboards and alerts on http://localhost:3000, backed by Prometheus.
 monitoring:
-	docker compose --profile monitoring up -d prometheus grafana cadvisor
+	docker compose --profile monitoring up -d prometheus grafana cadvisor redis-exporter
 	@echo "Grafana:    http://localhost:3000 (user admin, GRAFANA_ADMIN_PASSWORD)"
 	@echo "Prometheus: http://localhost:9090"
 

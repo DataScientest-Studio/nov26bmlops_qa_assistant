@@ -12,6 +12,10 @@ scrape_configs:
     static_configs:
       - targets: ["litellm:4001"]
 
+  - job_name: redis-exporter
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+
   # Meilisearch and TEI are up only after `make rag-up`.
   - job_name: meilisearch
     metrics_path: /metrics
