@@ -2,9 +2,12 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+import requests
+from langchain.agents.structured_output import StructuredOutputValidationError
+from langchain_core.messages import AIMessage
 
 from backend.adapters.trello.client import MemoryBoard
-from backend.adapters.trello.models import BoardEvent, Card
+from backend.adapters.trello.models import BoardEvent, Card, TrelloError
 from backend.api.assistant_api.core.schemas import (
     DuplicateCaseMatches,
     ManualTestCase,
@@ -442,6 +445,180 @@ def test_validation_failure_is_commented_and_sets_review_error(tmp_path):
     assert REVIEW_ERROR_LABEL in board.card(card.id).labels
     assert TEST_CASES_GENERATED_LABEL not in board.card(card.id).labels
     assert BLOCKED_LABEL not in board.card(card.id).labels
+
+
+@pytest.mark.parametrize("comment_fails", [False, True])
+def test_invalid_model_output_is_commented_or_marked_uncertain(tmp_path, monkeypatch, comment_fails):
+    class InvalidOutputWriter(FakeWriter):
+        def write(self, data):
+            raise StructuredOutputValidationError(
+                "ManualTestCaseSet", ValueError("private response"), AIMessage(content="private output"),
+            )
+
+    board = MemoryBoard(labels=(
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        TEST_CASES_REVIEWED_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    card = Card(
+        id="card-108", name="TX-108: Training", desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress", labels=("Refinement_Completed",), attachments=(),
+    )
+    board.add_card(card)
+    if comment_fails:
+        def fail_comment(card_id, text):
+            raise TrelloError("delivery uncertain")
+        monkeypatch.setattr(board, "add_comment", fail_comment)
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, InvalidOutputWriter())
+    pipeline.enqueue(BoardEvent("invalid-output", "card_moved", card.id, "qa", "To Do", "In Progress"))
+
+    assert pipeline.run_once() is True
+    assert REVIEW_ERROR_LABEL in board.card(card.id).labels
+    assert pipeline.run_once() is True
+    if not comment_fails:
+        assert pipeline.run_once() is True
+    store.recover()
+
+    generation = store.list_generations()[0]
+    assert generation["state"] == ("uncertain" if comment_fails else "failed")
+    assert store.list_cases("draft") == []
+    assert "model response did not match the required test case format" in generation["comment"]
+    assert "private" not in generation["comment"]
+    assert len(board.comments) == (0 if comment_fails else 1)
+    assert pipeline.run_once() is False
+
+
+@pytest.mark.parametrize("error", [ValueError("private detail"), requests.ConnectionError("private detail")])
+@pytest.mark.parametrize("comment_fails", [False, True])
+def test_generation_error_is_commented_or_marked_uncertain(tmp_path, monkeypatch, error, comment_fails):
+    class FailingWriter(FakeWriter):
+        def write(self, data):
+            raise error
+
+    board = MemoryBoard(labels=(
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        TEST_CASES_REVIEWED_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    card = Card(
+        id="card-108", name="TX-108: Training", desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress", labels=("Refinement_Completed",), attachments=(),
+    )
+    board.add_card(card)
+    if comment_fails:
+        def fail_comment(card_id, text):
+            raise TrelloError("delivery uncertain")
+        monkeypatch.setattr(board, "add_comment", fail_comment)
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, FailingWriter())
+    pipeline.enqueue(BoardEvent("failed-output", "card_moved", card.id, "qa", "To Do", "In Progress"))
+
+    assert pipeline.run_once() is True
+    generation = store.list_generations()[0]
+    assert generation["state"] == "ready_comment"
+    assert generation["error_type"] == type(error).__name__
+    assert REVIEW_ERROR_LABEL in board.card(card.id).labels
+    assert pipeline.run_once() is True
+    if not comment_fails:
+        assert pipeline.run_once() is True
+    store.recover()
+
+    generation = store.list_generations()[0]
+    assert generation["state"] == ("uncertain" if comment_fails else "failed")
+    assert generation["generation_outcome"] == "generation_error"
+    assert f"Generation failed with {type(error).__name__}." in generation["comment"]
+    assert "private detail" not in generation["comment"]
+    assert "No drafts were created" not in generation["comment"]
+    assert store.list_cases("draft") == []
+    assert len(board.comments) == (0 if comment_fails else 1)
+    assert pipeline.run_once() is False
+
+
+def test_stale_generation_error_comment_is_skipped_when_newer_job_exists(tmp_path):
+    class FailingWriter(FakeWriter):
+        def write(self, data):
+            raise ValueError("private detail")
+
+    board = MemoryBoard(labels=(
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        TEST_CASES_REVIEWED_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    card = Card(
+        id="card-108", name="TX-108: Training", desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress", labels=("Refinement_Completed",), attachments=(),
+    )
+    board.add_card(card)
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, FailingWriter())
+    pipeline.enqueue(BoardEvent("older-action", "card_moved", card.id, "qa", "To Do", "In Progress"))
+
+    assert pipeline.run_once() is True
+    assert store.list_generations()[0]["state"] == "ready_comment"
+    assert store.list_generations()[0]["error_type"] == "ValueError"
+
+    pipeline.enqueue(BoardEvent("newer-action", "card_moved", card.id, "qa", "To Do", "In Progress"))
+    assert pipeline.run_once() is True
+
+    older_generation = next(
+        item for item in store.list_generations() if item["action_id"] == "older-action"
+    )
+    assert older_generation["state"] == "failed"
+    assert board.comments == []
+
+
+def test_success_comment_is_delivered_even_if_newer_job_exists(tmp_path):
+    board = MemoryBoard(labels=(
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        TEST_CASES_REVIEWED_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    card = Card(
+        id="card-108", name="TX-108: Training", desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress", labels=("Refinement_Completed",), attachments=(),
+    )
+    board.add_card(card)
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, FakeWriter())
+    pipeline.enqueue(BoardEvent("older-action", "card_moved", card.id, "qa", "To Do", "In Progress"))
+
+    assert pipeline.run_once() is True
+    pipeline.enqueue(BoardEvent("newer-action", "card_moved", card.id, "qa", "To Do", "In Progress"))
+    assert pipeline.run_once() is True
+
+    assert len(board.comments) == 1
+    assert "ready for QA review" in board.comments[0][1]
+    assert next(item for item in store.list_generations() if item["action_id"] == "older-action")[
+        "state"
+    ] == "ready_update"
+    assert pipeline.run_once() is True
+    assert TEST_CASES_GENERATED_LABEL not in board.card(card.id).labels
+
+
+def test_card_read_error_is_commented_after_trello_recovers(tmp_path, monkeypatch):
+    board = MemoryBoard(labels=(
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        TEST_CASES_REVIEWED_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    card = Card(
+        id="card-108", name="TX-108: Training", desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress", labels=("Refinement_Completed",), attachments=(),
+    )
+    board.add_card(card)
+    read_card = board.card
+    calls = 0
+
+    def fail_first_read(card_id):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise TrelloError("private detail")
+        return read_card(card_id)
+
+    monkeypatch.setattr(board, "card", fail_first_read)
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, FakeWriter())
+    pipeline.enqueue(BoardEvent("failed-read", "card_moved", card.id, "qa", "To Do", "In Progress"))
+
+    assert pipeline.run_once() is True
+    assert pipeline.run_once() is True
+    assert pipeline.run_once() is True
+    assert store.list_generations()[0]["state"] == "failed"
+    assert "Generation failed with TrelloError." in board.comments[0][1]
+    assert "private detail" not in board.comments[0][1]
+    assert REVIEW_ERROR_LABEL in board.card(card.id).labels
 
 
 def test_missing_human_approved_label_skips_generation(tmp_path):

@@ -1,6 +1,10 @@
 import json
+import re
+import runpy
+from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
@@ -244,3 +248,89 @@ def test_existing_assistant_endpoints_report_model_usage(monkeypatch):
     assert response.status_code == 200
     assert after["calls"] == before["calls"] + 1
     assert after["input_tokens"] == before["input_tokens"] + 1000
+
+
+def grafana_expressions() -> list[str]:
+    grafana = Path(__file__).resolve().parents[1] / "monitoring" / "grafana"
+    expressions = [
+        target["expr"]
+        for path in (grafana / "dashboards").glob("*.json")
+        for panel in json.loads(path.read_text())["panels"]
+        for target in panel["targets"]
+    ]
+    rules = yaml.safe_load((grafana / "provisioning/alerting/rules.yml").read_text())
+    return expressions + [
+        query["model"]["expr"]
+        for group in rules["groups"]
+        for rule in group["rules"]
+        for query in rule["data"]
+        if "expr" in query["model"]
+    ]
+
+
+def test_demo_data_covers_every_dashboard_query():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "demo_dashboard_data.py"
+    text = runpy.run_path(str(script))["generate"](1_800_000_000)
+    generated = set(re.findall(r"^(\w+)\{", text, re.MULTILINE))
+    pattern = r"\b(?:qa|te|meilisearch|litellm|redis|container_(?:cpu|memory))_\w+|\bup\b"
+    used = {name for expr in grafana_expressions() for name in re.findall(pattern, expr)}
+
+    assert used <= generated
+
+
+def test_demo_litellm_counters_have_activity():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "demo_dashboard_data.py"
+    text = runpy.run_path(str(script))["generate"](1_800_000_000)
+    for series in (
+        "litellm_cache_hits_metric_total{}",
+        "litellm_cache_misses_metric_total{}",
+        'litellm_proxy_failed_requests_metric_total{exception_class="SyntheticError"}',
+    ):
+        values = [
+            float(line.rsplit(" ", 2)[1])
+            for line in text.splitlines()
+            if line.startswith(f"{series} ")
+        ]
+        assert len(values) > 1
+        assert values[-1] > values[0]
+
+
+def test_demo_redis_counters_have_activity():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "demo_dashboard_data.py"
+    text = runpy.run_path(str(script))["generate"](1_800_000_000)
+    for metric in ("redis_keyspace_hits_total", "redis_keyspace_misses_total"):
+        values = [
+            float(line.rsplit(" ", 2)[1])
+            for line in text.splitlines()
+            if line.startswith(f'{metric}{{job="redis-exporter"}} ')
+        ]
+        assert len(values) > 1
+        assert values[-1] > values[0]
+
+
+def test_demo_incident_takes_services_down_and_raises_cost():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "demo_dashboard_data.py"
+    now = 1_800_000_000
+    text = runpy.run_path(str(script))["generate"](now, incident=True)
+    latest = {}
+    for line in text.splitlines()[:-1]:
+        series, value, at = line.rsplit(" ", 2)
+        if int(at) <= now:
+            latest[series] = float(value)
+
+    assert latest['up{job="qa-assistant-api"}'] == 0
+    assert latest['up{job="tei"}'] == 0
+    assert sum(v for k, v in latest.items() if k.startswith("qa_llm_cost_usd_total")) > 1
+
+
+def test_grafana_queries_only_use_exported_metrics():
+    suffixes = {"counter": ("_total",), "histogram": ("_bucket", "_sum", "_count")}
+    exported = {
+        family.name + suffix
+        for family in Metrics().registry.collect()
+        for suffix in suffixes[family.type]
+    }
+    used = {name for expr in grafana_expressions() for name in re.findall(r"\bqa_\w+", expr)}
+
+    assert used
+    assert used <= exported

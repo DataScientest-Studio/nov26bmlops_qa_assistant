@@ -1,9 +1,10 @@
-# Trello Workflow Sequence Diagrams
+# QA Assistant Sequence Diagrams
 
 These diagrams expand [UC-07, UC-15, and UC-22](./use-cases.md). They show
 the main paths and selected failure cases; optional Done-ticket synchronization
 and some retry and recovery details are omitted for readability. List names
-shown below are the defaults.
+shown below are the defaults. The ticket test run and real monitoring flows
+are shown separately.
 
 ## UC-07: Review a Trello card
 
@@ -163,10 +164,16 @@ sequenceDiagram
     API-->>Trello: Accept webhook
     Worker->>DB: Take the oldest unfinished job
     Worker->>Trello: Fetch card, labels and attachments
-    Worker->>DB: Load approved cases for the ticket
-    alt Label, single PR or approved case is missing
+    alt Card has left Ready for test
+        Worker->>DB: Mark job done without generation
+    else Card is in Ready for test
+      alt Label or single PR attachment is missing
         Worker->>Trello: Comment with what is missing
-    else Eligible card
+      else Prerequisites are present
+        Worker->>DB: Load approved cases for the ticket
+        alt No criterion has an approved case
+            Worker->>Trello: Comment that cases need approval
+        else At least one criterion has an approved case
         Worker->>Trello: Apply Test_Gen_In_Progress
         Worker->>GitHub: Fetch PR details and diff
         loop For each criterion with an approved case
@@ -177,9 +184,11 @@ sequenceDiagram
             Worker->>Worker: Validate and optionally request one correction
         end
         Worker->>GitHub: Publish branch and PR targeting the PR branch
-        GitHub->>CI: Run checks on the test PR
+        GitHub->>CI: Trigger configured PR checks
         Worker->>Trello: Comment with PR link and omissions, apply Test_Gen_Completed
         QA->>GitHub: Review the tests and merge before Done
+        end
+      end
     end
 ```
 
@@ -187,5 +196,87 @@ A failure applies `Test_Gen_Error` and is explained on the card. The assistant
 does not execute or merge generated tests. A restart continues stored jobs; an
 open test PR is returned as it is instead of being written again.
 
-The same card move also starts the unit test run on the attached PR when
-`TICKET_TEST_REPOSITORY` is set; its result is commented on the card.
+The same card move independently queues a test run of the attached PR when
+`TICKET_TEST_REPOSITORY` is set, as shown below. That run does not wait for the
+generated test PR to be merged.
+
+## Run unit tests for the attached PR
+
+Prerequisites: Trello is enabled, `TICKET_TEST_REPOSITORY` is configured, and the
+ticket-test workflow and GitHub token are set up as described in the
+[assistant documentation](../README.QA_ASSISTANT.md).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor QA as QA user
+    participant Trello
+    participant API as Assistant API
+    participant DB as Workflow SQLite
+    participant Worker as Ticket-test worker
+    participant GitHub
+    participant CI as GitHub Actions
+
+    QA->>Trello: Move card from In Progress to Ready for test
+    Trello->>API: Send signed webhook
+    API->>API: Verify signature and transition
+    API->>DB: Queue ticket-test job by action ID
+    Note over API,DB: Test generation is also queued independently
+    API-->>Trello: Accept webhook
+    Worker->>DB: Read queued job
+    Worker->>Trello: Fetch current card and attachments
+    alt Card has left Ready for test
+        Worker->>DB: Mark job done
+    else Missing, multiple, fork or wrong-repository PR
+        Worker->>Trello: Explain why tests were not run
+    else Eligible PR
+        Worker->>GitHub: Fetch attached PR head SHA
+        Worker->>GitHub: Dispatch workflow on main with head SHA
+        GitHub->>CI: Run workflow, checkout SHA and execute TaxiFare tests
+        loop Until completion or timeout
+            Worker->>GitHub: Poll run status
+            GitHub-->>Worker: Run status
+        end
+        CI-->>GitHub: Conclusion and optional JUnit artifact
+        Worker->>GitHub: Read result, report and open generated PRs
+        Worker->>Trello: Comment result, counts and run link
+    end
+```
+
+The ticket run checks the attached PR head, not an unmerged generated test PR.
+When available, the comment identifies open generated test PRs that were not
+included. The comment also reports a missing test report, failed dispatch or
+timeout when applicable; the run conclusion comes from GitHub.
+
+## Monitoring and alerts
+
+Prerequisites: the optional real monitoring stack is running. Meilisearch and
+TEI metrics are available when the RAG services are running.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as Operator
+    participant Targets as Assistant API, RAG services and cAdvisor
+    participant Prom as Prometheus
+    participant Grafana
+
+    loop Every 15 seconds
+        Prom->>Targets: Scrape metrics
+        Targets-->>Prom: Metrics or scrape failure
+    end
+    loop Every minute
+        Grafana->>Prom: Evaluate provisioned alert queries
+        Prom-->>Grafana: Metric values or no data
+        Grafana->>Grafana: Apply thresholds and rule waiting periods
+    end
+    User->>Grafana: Open dashboards or Alerting
+    Grafana->>Prom: Query dashboard metrics
+    Prom-->>Grafana: Time series
+    Grafana-->>User: Show metrics and alert states
+    Note over Grafana,User: No notification contact point is configured
+```
+
+The rules cover API and RAG availability, HTTP and LLM errors, LLM latency and
+estimated cost. For the isolated presentation environment, see the
+[synthetic monitoring demo](./synthetic-monitoring-demo.md).

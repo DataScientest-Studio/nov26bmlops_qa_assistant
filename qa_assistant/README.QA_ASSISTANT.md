@@ -57,7 +57,7 @@ qa_assistant/
 │   ├── Dockerfile.streamlit
 │   └── requirements.txt
 ├── litellm/config.yaml
-├── monitoring/prometheus.yml
+├── monitoring/                   # Prometheus config, Grafana dashboards and alerts
 ├── scripts/meili-init.sh
 ├── tests/                       # Assistant tests
 ├── docker-compose.yml
@@ -161,7 +161,10 @@ the template inside `qa_assistant/` for the assistant.
    send prompts and responses (ticket text, specification passages and test
    code) to LangSmith; consider their sensitivity. Set `LANGSMITH_TRACING=false`
    to disable both. Compose also aligns the legacy tracing flags with this
-   setting. Recreate both services after changing the flag:
+   setting. Set `LANGSMITH_ENDPOINT` to the API URL for your LangSmith region;
+   for EU use `https://eu.api.smith.langchain.com`. LiteLLM uses the same URL
+   unless `LANGSMITH_BASE_URL` is explicitly set as an override. Recreate both
+   services after changing tracing or endpoint settings:
    `docker compose up -d --no-deps litellm assistant`. Unset defaults to false.
 
    LiteLLM's `detect_prompt_injection` callback applies a local, heuristic
@@ -909,6 +912,12 @@ receives a short comment with the case count and an instruction to use the Strea
 **Test case review** page. Without `Refinement_Completed`, generation is skipped and the comment explains
 how to retry the transition.
 
+If the model returns an invalid structured response, the assistant retries once with
+format guidance and, when using LiteLLM, bypasses cache reads for that retry. If the
+second response is also invalid, no drafts are created and the card receives an error
+comment. For other caught generation errors, the assistant also attempts to post an error
+comment with retry guidance. When comment delivery is uncertain, inspect the card before retrying.
+
 QA reviews each draft in Streamlit and can save edits, approve it as a new case or reject
 it. Only users listed in `TEST_CASE_APPROVERS` (or `MAINTAINERS` when that is empty) may
 approve, link or reject a case; with neither set, these actions are refused.
@@ -971,11 +980,13 @@ reviews rather than automatically restoring it.
 | `make tests`        | Build and run the test suite, then stop the auth and assistant services on success. |
 | `make requirements` | Resolve dependencies and regenerate service requirements files.                     |
 | `make demo`         | Run the simulated ticket review demo locally.                                       |
-| `make monitoring`   | Start Prometheus.                                                                   |
+| `make monitoring`   | Start Grafana, Prometheus and cAdvisor.                                             |
+| `make demo-dashboards` | Show the dashboards with synthetic data on port 3001.                            |
 
 `make tests` starts the auth and assistant services and stops them after a
 successful run, including if they were already running. A failing run may leave
-them running.
+them running. The test container mounts the TaxiFare specification, tests and
+source files read-only from the repository checkout.
 
 `make up` and `make rebuild` display URLs after Compose starts the services;
 this does not verify that every model request will succeed. TEI and Redis are
@@ -1133,15 +1144,97 @@ requested model name.
 
 ### Optional monitoring
 
-Start the application with `make up`, then start Prometheus with
-`docker compose --profile monitoring up -d prometheus`.
-Its UI is available at [http://localhost:9090](http://localhost:9090), bound
-only to localhost. Its data is retained in the `prometheus_data` volume.
-Prometheus scrapes the assistant at `/metrics`, which is unauthenticated and
-contains aggregate counts. HTTP request metrics and completed review outcomes
-are recorded, as are LLM calls and available token usage. Set both
-`LLM_INPUT_COST_PER_MTOK` and `LLM_OUTPUT_COST_PER_MTOK` to estimate model
-costs. The authentication service is not currently monitored.
+Set `GRAFANA_ADMIN_PASSWORD` in `.env`, start the application with `make up`,
+then run `make monitoring`. It starts Grafana, Prometheus, cAdvisor and a Redis
+metrics exporter:
+
+| UI         | Address                                        | Login                                |
+| ---------- | ---------------------------------------------- | ------------------------------------ |
+| Grafana    | [http://localhost:3000](http://localhost:3000) | `admin` and `GRAFANA_ADMIN_PASSWORD` |
+| Prometheus | [http://localhost:9090](http://localhost:9090) | none                                 |
+
+Both are bound only to localhost. The password is applied when the
+`grafana_data` volume is first created; change it later in Grafana.
+
+Prometheus scrapes LiteLLM's separate metrics listener at `litellm:4001`, without
+the proxy master key. This listener has no authentication and is not published
+to the host; any container on the application network can read its metrics,
+which may include client and user labels. Only connect trusted containers to
+that network. LiteLLM's
+`litellm_cache_hits_metric_total` and `litellm_cache_misses_metric_total` expose
+the cache status reported by LiteLLM. Its `litellm_cache cache_hit=...` log
+records `true`, `false`, or `unknown` without logging requests or responses;
+`false` only means LiteLLM did not report a hit, not necessarily that a cache
+lookup was attempted. With LiteLLM v1.104.0, a tested Redis miss and a
+cache-bypassed request both reported `unknown` rather than `false`, so the
+built-in miss counter cannot be relied on as a complete miss count. Failed
+requests do not produce this success log.
+
+After upgrading an already running stack to this configuration, recreate
+LiteLLM and Prometheus so they pick up the new listener and scrape target:
+`docker compose up -d --no-deps litellm`, then
+`docker compose --profile monitoring up -d --no-deps --force-recreate prometheus`.
+Run `make monitoring` to start the Redis exporter and the other monitoring
+services. Recreating LiteLLM briefly interrupts model requests.
+
+The separate Redis panels show Redis-wide keyspace hits and misses across all
+clients and databases, plus whether the exporter can reach Redis. These are
+key lookups, not LiteLLM request counts: LiteLLM's in-memory cache hits and
+bypassed requests do not reach Redis. The exporter publishes no host port and
+its dynamic `/scrape` endpoint is disabled.
+
+Grafana loads its data source, dashboards and alert rules from
+[`monitoring/grafana/`](monitoring/grafana/):
+
+- **QA Assistant**: HTTP requests and latency, LLM calls, duration, tokens,
+  cost and fallbacks, reviews and RAG searches.
+- **Infrastructure**: scrape targets, LiteLLM cache hits/misses and failed
+  requests, Redis keyspace metrics, container CPU and memory, TEI and Meilisearch.
+- **Alerts**: assistant API down, HTTP 5xx ratio above 5%, LLM error ratio above
+  20%, p95 LLM duration above 30 seconds, estimated LLM cost above 1 USD in 24
+  hours, and Meilisearch or TEI going down. Alerts appear under **Alerting** in
+  Grafana; no notifications are sent.
+
+To edit a dashboard or rule, change its file and restart Grafana
+(`docker compose --profile monitoring restart grafana`).
+
+For presentations, `make demo-dashboards` opens the same dashboards with
+**synthetic data** on [http://localhost:3001](http://localhost:3001), without a
+login and without the application running. A separate Prometheus and Grafana
+hold the invented data, so the real monitoring on port 3000 is untouched. None
+of the numbers are measurements; the dashboard titles say so. The data covers
+the past 7 and next 5 hours; run the command again to regenerate it.
+See the [synthetic demo diagram](docs/synthetic-monitoring-demo.md) for its
+components and separation from the real stack.
+
+`make demo-dashboards INCIDENT=1` adds an invented outage in the last 45 minutes
+so that all six alerts fire, within about a minute. The demo copy of the rules
+drops their waiting periods; the real rules are unchanged. Run the command
+without `INCIDENT=1` to return to the healthy state. The alerts are listed at
+the top of the demo dashboard and under **Alerting → Alert rules**.
+
+Stop both services with
+`docker compose --profile demo-dashboards rm -sfv demo-grafana demo-prometheus`.
+
+Prometheus scrapes the assistant, Meilisearch, TEI and cAdvisor. The Meilisearch
+and TEI targets are down until `make rag-up` has run, and run it again after
+upgrading from a version without monitoring: it enables Meilisearch's
+experimental metrics and creates a key that can only read them.
+
+cAdvisor mounts the Docker and containerd sockets, which give control of Docker.
+It publishes no port, but skip `make monitoring` on a shared host.
+Per-container CPU and memory require host cgroup and runtime data. Docker Desktop
+for macOS can provide per-container metrics with the configured Docker and
+containerd sockets, but availability depends on the runtime. If either socket
+is unavailable, cAdvisor may expose only the root series and leave these panels
+empty. Verify the series on your platform before relying on them. The dashboard
+does not mount the host root or Docker data directory to work around this.
+
+The assistant's `/metrics` is unauthenticated and contains aggregate counts.
+HTTP request metrics and completed review outcomes are recorded, as are LLM
+calls and available token usage. Set both `LLM_INPUT_COST_PER_MTOK` and
+`LLM_OUTPUT_COST_PER_MTOK` to estimate model costs. The authentication service
+is not currently monitored.
 RAG retrieval metrics track individual searches by kind and outcome
 (`success`, `empty`, `error`), search latency and the number of returned
 passages. The Monitoring page shows process totals and a per-kind breakdown.

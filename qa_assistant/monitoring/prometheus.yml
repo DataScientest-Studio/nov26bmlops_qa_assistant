@@ -6,3 +6,29 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["assistant:8000"]
+
+  - job_name: litellm
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["litellm:4001"]
+
+  - job_name: redis-exporter
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+
+  # Meilisearch and TEI are up only after `make rag-up`.
+  - job_name: meilisearch
+    metrics_path: /metrics
+    authorization:
+      credentials_file: /meili-metrics/key
+    static_configs:
+      - targets: ["meilisearch:7700"]
+
+  - job_name: tei
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["tei-embeddings:80"]
+
+  - job_name: cadvisor
+    static_configs:
+      - targets: ["cadvisor:8080"]

@@ -1,5 +1,8 @@
 """Guard the deployment files against regressions found in review."""
 
+import asyncio
+import json
+import logging
 import re
 from pathlib import Path
 
@@ -7,6 +10,7 @@ import pytest
 import yaml
 
 from scripts import litellm_entrypoint
+from scripts.litellm_cache_log import cache_logger
 from scripts.litellm_entrypoint import configure_callbacks
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +19,7 @@ litellm = yaml.safe_load((ROOT / "litellm" / "config.yaml").read_text())
 
 
 def test_infrastructure_ports_are_bound_to_loopback():
-    for name in ("meilisearch", "litellm", "prometheus"):
+    for name in ("meilisearch", "litellm", "prometheus",     "grafana", "demo-grafana"):
         for port in compose[name]["ports"]:
             assert str(port).startswith("127.0.0.1:"), f"{name} publishes {port}"
 
@@ -55,6 +59,50 @@ def test_litellm_langsmith_callbacks_are_configured():
     settings = litellm["litellm_settings"]
     assert "langsmith" in settings["success_callback"]
     assert "langsmith" in settings["failure_callback"]
+
+
+def test_litellm_uses_shared_langsmith_endpoint_unless_overridden():
+    assert compose["litellm"]["environment"]["LANGSMITH_BASE_URL"] == (
+        "${LANGSMITH_BASE_URL:-${LANGSMITH_ENDPOINT:-https://api.smith.langchain.com}}"
+    )
+
+
+def test_prometheus_scrapes_unpublished_litellm_metrics_without_master_key():
+    settings = litellm["litellm_settings"]
+    assert "prometheus" in settings["callbacks"]
+    assert "prometheus" not in settings["success_callback"]
+    assert "litellm_cache_log.cache_logger" in settings["success_callback"]
+    monitoring = yaml.safe_load((ROOT / "monitoring" / "prometheus.yml").read_text())
+    target = next(job for job in monitoring["scrape_configs"] if job["job_name"] == "litellm")
+    assert target["static_configs"] == [{"targets": ["litellm:4001"]}]
+    assert "authorization" not in target
+    assert compose["litellm"]["environment"]["PROMETHEUS_METRICS_PORT"] == "4001"
+    assert all(str(port).rsplit(":", 1)[-1] != "4001" for port in compose["litellm"]["ports"])
+    assert "secrets" not in compose["prometheus"]
+    assert "PROXY_KEY" not in compose["prometheus"].get("environment", {})
+
+
+def test_redis_metrics_use_an_unpublished_fixed_target_exporter():
+    exporter = compose["redis-exporter"]
+    assert exporter["profiles"] == ["monitoring"]
+    assert "ports" not in exporter
+    assert exporter["environment"]["REDIS_ADDR"] == "redis://redis:6379"
+    assert exporter["environment"]["REDIS_EXPORTER_DISABLE_SCRAPE_ENDPOINT"] == "true"
+    monitoring = yaml.safe_load((ROOT / "monitoring" / "prometheus.yml").read_text())
+    target = next(job for job in monitoring["scrape_configs"] if job["job_name"] == "redis-exporter")
+    assert target["static_configs"] == [{"targets": ["redis-exporter:9121"]}]
+
+
+@pytest.mark.parametrize(
+    ("payload", "status"),
+    [({"cache_hit": True}, "true"), ({"cache_hit": False}, "false"), ({}, "unknown"),
+     ({"cache_hit": "true"}, "unknown")],
+)
+def test_litellm_cache_log_contains_only_reported_status(caplog, payload, status):
+    kwargs = {"standard_logging_object": payload, "messages": ["private prompt"]}
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        asyncio.run(cache_logger(kwargs, "private response", None, None))
+    assert caplog.messages == [f"litellm_cache cache_hit={status}"]
 
 
 def test_tracing_flag_disables_only_langsmith_callbacks():
@@ -105,11 +153,29 @@ def test_proxy_entrypoint_applies_environment_flag(tmp_path, monkeypatch, flag, 
     settings = yaml.safe_load(destination.read_text())["litellm_settings"]
     assert ("langsmith" in settings["success_callback"]) is enabled
     assert ("langsmith" in settings["failure_callback"]) is enabled
+    assert "prometheus" in settings["callbacks"]
+    assert "prometheus" not in settings["success_callback"]
+    assert "litellm_cache_log.cache_logger" in settings["success_callback"]
     assert "detect_prompt_injection" in settings["callbacks"]
     assert calls == [(
         "/app/docker/prod_entrypoint.sh",
         ["/app/docker/prod_entrypoint.sh", "--config", str(destination), "--port", "4000"],
     )]
+
+
+def test_infrastructure_dashboard_includes_litellm_metrics():
+    dashboard = json.loads(
+        (ROOT / "monitoring" / "grafana" / "dashboards" / "infrastructure.json").read_text()
+    )
+    expressions = {
+        target["expr"]
+        for panel in dashboard["panels"]
+        for target in panel.get("targets", [])
+    }
+
+    assert any("litellm_cache_hits_metric_total" in expr for expr in expressions)
+    assert any("litellm_cache_misses_metric_total" in expr for expr in expressions)
+    assert any("litellm_proxy_failed_requests_metric_total" in expr for expr in expressions)
 
 
 def test_compose_uses_the_same_tracing_flag_for_assistant_and_proxy():

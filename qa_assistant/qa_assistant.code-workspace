@@ -6,7 +6,7 @@
   ],
   "extensions": {
     "recommendations": [
-      "mermaidchart.vscode-mermaid-chart"
+      "bierner.markdown-mermaid"
     ]
   }
 }

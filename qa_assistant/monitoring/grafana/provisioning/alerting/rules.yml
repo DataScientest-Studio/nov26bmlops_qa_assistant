@@ -1,0 +1,164 @@
+# Alerts are shown in Grafana only; no contact point is configured.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: qa-assistant
+    folder: QA Assistant
+    interval: 1m
+    rules:
+      - uid: qa-api-down
+        title: Assistant API is down
+        condition: C
+        for: 2m
+        noDataState: Alerting
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: Prometheus cannot scrape the assistant API.
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model: {refId: A, instant: true, expr: 'up{job="qa-assistant-api"} == bool 0'}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+
+      - uid: qa-http-errors
+        title: High HTTP 5xx ratio
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: More than 5% of API requests returned 5xx.
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                sum(rate(qa_http_requests_total{status=~"5.."}[5m]))
+                / sum(rate(qa_http_requests_total[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [0.05]}}]
+
+      - uid: qa-llm-errors
+        title: High LLM error ratio
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: More than 20% of model calls failed.
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 900, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                sum(rate(qa_llm_calls_total{outcome="error"}[15m]))
+                / sum(rate(qa_llm_calls_total[15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [0.2]}}]
+
+      - uid: qa-llm-slow
+        title: Slow LLM calls
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: The p95 model call duration is above 30 seconds.
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 900, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                histogram_quantile(0.95,
+                sum by (le) (rate(qa_llm_call_duration_seconds_bucket[15m])))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [30]}}]
+
+      - uid: qa-llm-cost
+        title: LLM cost above 1 USD in 24 hours
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: The estimated model cost of the last 24 hours exceeds 1 USD.
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 86400, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: sum(increase(qa_llm_cost_usd_total[24h]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [1]}}]
+
+      - uid: qa-rag-down
+        title: RAG service is down
+        condition: C
+        for: 2m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: The service in the job label was up in the last 24 hours and cannot be scraped now.
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              # Silent when the RAG profile was never started.
+              expr: >-
+                (up{job=~"meilisearch|tei"} == bool 0)
+                and (max_over_time(up{job=~"meilisearch|tei"}[24h]) == 1)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [0]}}]

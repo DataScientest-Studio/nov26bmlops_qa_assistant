@@ -60,7 +60,7 @@ Sources: [manual test-case workflow](../README.QA_ASSISTANT.md#manual-test-cases
 
 | ID | Use case | Trigger and outcome |
 | --- | --- | --- |
-| [UC-22](./sequence-diagrams.md#uc-22-generate-pytest-tests-from-an-attached-pr) | Start test generation | A card moves from In Progress to Ready for test with `Refinement_Completed`, exactly one GitHub PR attachment, a finished case review and at least one approved case. |
+| [UC-22](./sequence-diagrams.md#uc-22-generate-pytest-tests-from-approved-cases) | Start test generation | A card moves from In Progress to Ready for test with `Refinement_Completed`, exactly one GitHub PR attachment, a finished case review and at least one approved case. |
 | UC-23 | Collect PR and RAG context | The assistant gathers acceptance criteria, approved cases, the attached PR's diff and head source, and retrieved specification and test context. |
 | UC-24 | Generate tests per criterion | The writer produces pytest tests that follow the approved cases, or a reason for omitting a criterion. |
 | UC-25 | Validate generated code | The assistant checks syntax, names, criterion and case IDs, and disallowed operations; certain invalid outputs get one correction attempt. |
@@ -83,7 +83,7 @@ Sources: [pytest generation workflow](../backend/api/assistant_api/workflow/trel
 | UC-30 | Synchronize completed tickets | Done tickets from enabled GitHub and Trello integrations are synchronized; invalid tickets are excluded. |
 | UC-31 | Retrieve context | Reviews and test generation retrieve relevant indexed context using lexical or, when configured, hybrid retrieval. |
 | UC-32 | Manage documents | A maintainer adds, edits, or deletes documents; revisions and audit records are retained. |
-| UC-33 | Monitor the system | Users inspect the Monitoring page; optional Prometheus collects assistant metrics. |
+| UC-33 | Monitor the system | Users inspect the Monitoring page; optional Grafana shows dashboards and alerts from Prometheus metrics. |
 | UC-34 | Evaluate retrieval | Retrieval evaluation runs locally or through the GitHub Actions evaluation workflow. |
 | UC-35 | Fall back to another model | When configured, LiteLLM can use a fallback model; the assistant records available usage and fallback metrics. |
 
