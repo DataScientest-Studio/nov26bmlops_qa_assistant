@@ -12,6 +12,7 @@ from backend.api.assistant_api.store.documents import utc_now
 
 GENERATION_OUTCOMES = frozenset({
     "generated", "generated_with_warnings", "already_covered", "no_cases", "validation_failed",
+    "missing_specification",
 })
 
 
@@ -77,7 +78,7 @@ class ManualTestCaseStore:
                 if row["state"] == "failed":
                     db.execute(
                         "UPDATE trello_test_case_jobs SET state='pending', error_type=NULL, "
-                        "generation_outcome='generated', updated_at=? "
+                        "generation_outcome='generated', warnings_json='[]', updated_at=? "
                         "WHERE action_id=?",
                         (now, event.action_id),
                     )
@@ -180,7 +181,12 @@ class ManualTestCaseStore:
             )
         elif outcome == "validation_failed":
             comment = (
-                f"QA Assistant: no generated test cases passed ticket-scope validation for "
+                f"QA Assistant: manual test case generation failed ticket-scope validation for "
+                f"{ticket_id}; no drafts were created."
+            )
+        elif outcome == "missing_specification":
+            comment = (
+                f"QA Assistant: no referenced specification passages were available for "
                 f"{ticket_id}; no drafts were created."
             )
         elif case_count == 0:
@@ -195,13 +201,23 @@ class ManualTestCaseStore:
                 "the Streamlit Test Cases page."
             )
         if warnings:
-            warning_lines = [f"- {warning[:300]}" for warning in warnings[:10]]
-            if len(warnings) > len(warning_lines):
-                warning_lines.append(
-                    f"- {len(warnings) - len(warning_lines)} additional case(s) excluded."
-                )
-            comment = f"{comment}\n\nValidation exclusions:\n" + "\n".join(warning_lines)
-            comment = comment[:15_000]
+            heading = "Action required" if outcome == "missing_specification" else "Validation exclusions"
+            comment = f"{comment}\n\n{heading}:"
+            suffix = "\nFull warnings are available in the Streamlit Test Cases page."
+            reserved = len(f"\n- {len(warnings)} additional warning(s) omitted.")
+            warning_lines = []
+            used = len(comment) + len(suffix) + reserved
+            for warning in warnings:
+                line = f"\n- {warning[:300]}{'...' if len(warning) > 300 else ''}"
+                if used + len(line) > 15_000:
+                    break
+                warning_lines.append(line)
+                used += len(line)
+            omitted = len(warnings) - len(warning_lines)
+            comment += "".join(warning_lines)
+            if omitted:
+                comment += f"\n- {omitted} additional warning(s) omitted."
+            comment += suffix
         with self._database.transaction(write=True) as db:
             job = db.execute(
                 "SELECT card_id, state FROM trello_test_case_jobs WHERE action_id=?",
@@ -258,10 +274,11 @@ class ManualTestCaseStore:
                 )
             db.execute(
                 "UPDATE trello_test_case_jobs SET state='ready_comment', ticket_id=?, comment=?, "
-                "questions_json=?, generation_outcome=?, updated_at=? "
+                "questions_json=?, warnings_json=?, generation_outcome=?, updated_at=? "
                 "WHERE action_id=? AND state='processing'",
                 (
-                    ticket_id, comment, _canonical_json(list(questions)), outcome, now, action_id,
+                    ticket_id, comment, _canonical_json(list(questions)),
+                    _canonical_json(list(warnings)), outcome, now, action_id,
                 ),
             )
         return comment
@@ -303,7 +320,7 @@ class ManualTestCaseStore:
         with self._database.transaction() as db:
             rows = db.execute(
                 "SELECT j.action_id, j.card_id, COALESCE(j.ticket_id, MAX(c.ticket_id)) AS ticket_id, "
-                "j.state, j.error_type, j.generation_outcome, j.comment, j.questions_json, "
+                "j.state, j.error_type, j.generation_outcome, j.comment, j.questions_json, j.warnings_json, "
                 "j.created_at, j.updated_at, "
                 "COUNT(CASE WHEN c.status!='linked' THEN 1 END) AS case_count, "
                 "COUNT(CASE WHEN c.status='linked' THEN 1 END) AS linked_count "
@@ -313,7 +330,8 @@ class ManualTestCaseStore:
                 (max(1, min(limit, 100)),),
             ).fetchall()
         return [
-            {**dict(row), "questions": json.loads(row["questions_json"])}
+            {**dict(row), "questions": json.loads(row["questions_json"]),
+             "warnings": json.loads(row["warnings_json"])}
             for row in rows
         ]
 

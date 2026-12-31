@@ -177,6 +177,7 @@ CREATE TABLE IF NOT EXISTS trello_test_case_jobs (
     )),
     comment TEXT,
     questions_json TEXT NOT NULL DEFAULT '[]',
+    warnings_json TEXT NOT NULL DEFAULT '[]',
     generation_outcome TEXT NOT NULL DEFAULT 'generated',
     error_type TEXT,
     created_at TEXT NOT NULL,
@@ -327,6 +328,11 @@ class Database:
                 connection.execute(
                     "ALTER TABLE trello_test_case_jobs "
                     "ADD COLUMN generation_outcome TEXT NOT NULL DEFAULT 'generated'"
+                )
+            if "warnings_json" not in columns:
+                connection.execute(
+                    "ALTER TABLE trello_test_case_jobs "
+                    "ADD COLUMN warnings_json TEXT NOT NULL DEFAULT '[]'"
                 )
             links = {
                 row[1]

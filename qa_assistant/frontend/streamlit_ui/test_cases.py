@@ -41,10 +41,12 @@ def test_cases_page():
                 summary = "all criteria already covered; no new cases"
             elif outcome == "validation_failed":
                 summary = "no valid cases"
+            elif outcome == "missing_specification":
+                summary = "no referenced specification available"
             elif outcome == "generation_error":
                 summary = "generation failed"
             elif outcome == "generated_with_warnings":
-                summary = f"{job['case_count']} case(s); some candidates excluded"
+                summary = f"{job['case_count']} case(s); review warnings"
             else:
                 summary = f"{job['case_count']} case(s)"
             st.markdown(
@@ -53,11 +55,16 @@ def test_cases_page():
             if outcome in {
                 "already_covered",
                 "validation_failed",
+                "missing_specification",
                 "generation_error",
                 "generated_with_warnings",
             }:
                 if job.get("comment"):
                     st.caption(job["comment"])
+            if job.get("warnings"):
+                st.write("All generation warnings:")
+                for warning in job["warnings"]:
+                    st.text(warning)
             if job.get("error_type"):
                 if job["state"] == "uncertain":
                     st.warning(

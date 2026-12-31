@@ -95,6 +95,20 @@ def test_generation_history_route_is_not_captured_as_a_case_id(tmp_path):
     assert response.json()[0]["case_count"] == 1
 
 
+def test_generation_history_returns_all_warnings(tmp_path):
+    client, store = setup_api(tmp_path)
+    event = BoardEvent("warnings", "card_moved", "card-1", "qa")
+    store.enqueue(event)
+    store.update_job(event.action_id, "processing")
+    warnings = [f"Warning {i}" for i in range(12)]
+    store.save_generation(event.action_id, "TX-107", [], [], warnings=warnings)
+
+    response = client.get("/test-cases/generations")
+
+    assert response.status_code == 200
+    assert response.json()[0]["warnings"] == warnings
+
+
 def test_approval_route_does_not_require_a_duplicate_check(tmp_path):
     client, store = setup_api(tmp_path)
     draft = add_draft(store, "action-1", "card-1", "TX-107", "New case")

@@ -882,7 +882,7 @@ access. Hybrid retrieval is not required.
 ### Manual test cases
 
 The board needs the `Refinement_Completed`, `TC_Gen_In_Progress`, `TC_Gen_Completed`,
-`TC_Review_Completed`, `Review_Error`, and `blocked` labels. When a card with
+`TC_Review_Completed`, `TC_Gen_Error`, `Review_Error`, and `blocked` labels. When a card with
 the `Refinement_Completed` label moves from `To Do` to `In Progress`, the
 assistant parses the card's explicit acceptance criteria and uses only specification
 sections referenced by that card to clarify them; specification-only requirements do not
@@ -898,10 +898,16 @@ current criterion has an approved case. The test step requires the same. The car
 then lists the criteria that have no approved case; it also reports a failed indexing job,
 or a review that approved nothing. Both labels are removed when generation starts again.
 
-Generated cases must use an exact ticket criterion ID and text and cite the criterion in
-their basis. Invalid cases are excluded; valid cases are retained and Trello receives a
-comment explaining exclusions. If no output case passes validation, `Review_Error` is
-applied. If the writer returns no cases for ambiguous or unsupported criteria, the existing
+Generated cases must use the ticket criterion ID and text, and their basis must quote at
+least one complete line from a referenced specification passage verbatim; a leading
+Markdown list marker is optional. Repeating the criterion in the basis is optional.
+Valid cases are saved as drafts even if other candidates fail validation. The Trello comment
+includes warnings up to its size limit; all warnings are stored and shown in Streamlit
+under Recent generations. Warnings omitted by older versions cannot be recovered.
+If all generated cases fail validation, no drafts are saved and `TC_Gen_Error` is applied.
+If no referenced specification passage is available, no cases are generated, the card
+receives an explanatory comment, and `TC_Gen_Error` is applied.
+If the writer returns no cases for ambiguous or unsupported criteria, the existing
 `blocked` behavior remains. It does not inspect a pull request, review code, write pytest
 files, or publish a PR. Test cases and generation questions are stored in the shared SQLite
 workflow database (`WORKFLOW_DATABASE_PATH`); the card description is not changed. The card
