@@ -14,9 +14,6 @@ from backend.api.assistant_api.routes import trello as route
 from backend.api.assistant_api.store.database import Database
 from backend.api.assistant_api.store.trello import TrelloActionStore
 from backend.api.assistant_api.workflow.trello_factory import TrelloRuntime
-from backend.api.assistant_api.workflow.trello_test_generation import (
-    is_test_generation_eligible,
-)
 
 CALLBACK = "https://host.example/trello/webhook"
 SECRET = "app-secret"
@@ -30,12 +27,9 @@ class Recorder:
     def relevant(self, event):
         return event.kind == "card_moved" and event.list_after == "Ready for test"
 
-    def eligible(self, event, card):
-        return is_test_generation_eligible(event, card)
-
-    def handle(self, event, card=None):
+    def enqueue(self, event):
         self.handled.append(event)
-        return "done"
+        return "queued"
 
 
 def body(before="In Progress", after="Ready for test"):
@@ -124,7 +118,6 @@ def test_to_do_to_in_progress_queues_manual_case_generation(received):
     client, recorder, app = received
     pipeline = Mock()
     pipeline.enqueue.return_value = "queued"
-    pipeline.hybrid_enabled = True
     runtime = TrelloRuntime(
         recorder, SECRET, CALLBACK, test_cases=pipeline, in_progress="In Progress"
     )
@@ -138,74 +131,20 @@ def test_to_do_to_in_progress_queues_manual_case_generation(received):
     assert recorder.handled == []
 
 
-def test_manual_generation_requires_hybrid_retrieval(received):
-    from unittest.mock import Mock
-
-    client, _, app = received
-    pipeline = Mock()
-    pipeline.hybrid_enabled = False
-    runtime = TrelloRuntime(
-        Recorder(), SECRET, CALLBACK, test_cases=pipeline, in_progress="In Progress"
-    )
-    app.dependency_overrides[route.get_trello] = lambda: runtime
-    payload = json.dumps({"action": {"id": "a6", "type": "updateCard", "data": {
-        "card": {"id": "c1"}, "listBefore": {"name": "To Do"},
-        "listAfter": {"name": "In Progress"}}}}).encode()
-
-    response = post(client, payload)
-
-    assert response.status_code == 503
-    assert "RAG_HYBRID_ENABLED" in response.json()["detail"]
-    pipeline.enqueue.assert_not_called()
-
-
-def test_ready_for_test_is_ignored_when_required_labels_are_missing(received):
-    client, recorder, _ = received
-    payload = json.dumps({"action": {"id": "a4", "type": "updateCard", "data": {
-        "card": {"id": "c1"}, "listBefore": {"name": "In Progress"},
-        "listAfter": {"name": "Ready for test"}}}}).encode()
-    runtime = _runtime_for(received)
-    runtime.board.update_labels("c1", remove=("TC_Gen_Completed",))
-
-    assert post(client, payload).json() == {"status": "ignored"}
-    assert recorder.handled == []
-
-
 def _runtime_for(received):
     return received[2].dependency_overrides[route.get_trello]()
 
 
-def test_ready_for_test_is_ignored_when_zero_or_multiple_prs_are_attached(received):
+def test_a_move_is_queued_even_when_the_card_cannot_be_read_yet(received, monkeypatch):
     client, recorder, _ = received
-    runtime = _runtime_for(received)
-    original = runtime.board.card("c1")
-    for attachments in ((), (Attachment("PR 1", PULL_URL), Attachment(
-            "PR 2", "https://github.com/acme/taxi/pull/8"))):
-        runtime.board.add_card(Card(
-            original.id, original.name, original.desc, original.list_name,
-            original.labels, attachments,
-        ))
-
-        assert post(client, body()).json() == {"status": "ignored"}
-
-    assert recorder.handled == []
-
-
-def test_ready_for_test_returns_503_when_card_eligibility_cannot_be_read(
-    received, monkeypatch
-):
-    client, recorder, _ = received
-    runtime = _runtime_for(received)
 
     def fail_read(_):
         raise TrelloError("Trello unavailable")
 
-    monkeypatch.setattr(runtime.board, "card", fail_read)
+    monkeypatch.setattr(_runtime_for(received).board, "card", fail_read)
 
-    response = post(client, body())
-
-    assert response.status_code == 503
-    assert recorder.handled == []
+    assert post(client, body()).json() == {"status": "accepted"}
+    assert [event.card_id for event in recorder.handled] == ["c1"]
 
 
 def test_refinement_label_alone_does_not_trigger_test_generation(received):
@@ -313,12 +252,33 @@ def test_the_trigger_is_off_by_default():
     assert Settings().trello_enabled is False
 
 
-def test_an_action_is_claimed_once_and_its_outcome_is_kept(tmp_path):
+def test_an_action_is_recorded_once_and_its_outcome_is_kept(tmp_path):
     store = TrelloActionStore(Database(tmp_path / "db.sqlite3"))
     now = datetime(2026, 12, 23, tzinfo=UTC)
 
-    assert store.claim("a1", "c1", "card_moved", now) is True
-    assert store.claim("a1", "c1", "card_moved", now) is False
+    assert store.enqueue("a1", "c1", "card_moved", now) is True
+    assert store.enqueue("a1", "c1", "card_moved", now) is False
+    assert store.unfinished() == [("a1", "c1")]
     store.finish("a1", "failed", "x" * 900)
 
     assert store.status("a1") == "failed" and store.status("zzz") is None
+    assert store.unfinished() == []
+
+
+@pytest.mark.parametrize("labels_removed", [(), ("Refinement_Completed",)])
+def test_a_move_to_ready_for_test_queues_the_test_run_without_any_label(received, labels_removed):
+    from unittest.mock import Mock
+
+    client, recorder, app = received
+    runtime = app.dependency_overrides[route.get_trello]()
+    runtime.board.update_labels("c1", remove=labels_removed)
+    test_runs = Mock()
+    test_runs.relevant.return_value = True
+    test_runs.enqueue.return_value = "queued"
+    app.dependency_overrides[route.get_trello] = lambda: TrelloRuntime(
+        recorder, SECRET, CALLBACK, board=runtime.board, test_runs=test_runs)
+
+    response = post(client, body())
+
+    assert response.json() == {"status": "accepted"}
+    assert test_runs.enqueue.call_args.args[0].card_id == "c1"

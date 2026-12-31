@@ -45,7 +45,14 @@ class Settings(BaseModel):
     trello_list_ready_for_test: str = "Ready for test"
     github_token: SecretStr | None = None
     generated_test_dir: str = "tests"
+    # "owner/name" of the repository whose ticket pull requests are tested; unset turns it off.
+    ticket_test_repository: str | None = Field(default=None, pattern=r"^[\w.-]+/[\w.-]+$")
+    ticket_test_workflow: str = Field(default="ticket-tests.yml", pattern=r"^[\w.-]+\.ya?ml$")
     maintainers: frozenset[str] = frozenset()
+    # Who may approve manual test cases; the maintainers when not set.
+    test_case_approvers: frozenset[str] = frozenset()
+    # Upper size of one test-writing request, to stay inside the provider's limits.
+    test_request_bytes: int = Field(default=12000, ge=4000)
     rag_enabled: bool = False
     rag_hybrid_enabled: bool = False
     llm_review_enabled: bool = False
@@ -104,6 +111,8 @@ class Settings(BaseModel):
                 raise ValueError("TRELLO_CALLBACK_URL must be an https URL")
             if not self.llm_review_enabled:
                 raise ValueError("TRELLO_ENABLED requires LLM_REVIEW_ENABLED and PROXY_URL/PROXY_KEY")
+        if self.ticket_test_repository and not (self.trello_enabled and self.github_token):
+            raise ValueError("TICKET_TEST_REPOSITORY requires TRELLO_ENABLED and GITHUB_TOKEN")
         if self.rag_enabled and self.meili_url is None:
             raise ValueError("RAG_ENABLED requires MEILI_URL and MEILI_KEY")
         if self.rag_hybrid_enabled and (not self.rag_enabled or self.tei_url is None):
@@ -119,10 +128,10 @@ class Settings(BaseModel):
             {
                 "chat_model": chat_model,
                 "litellm_model": os.getenv("LITELLM_MODEL", os.getenv("CHAT_MODEL", "groq-gpt-oss")),
-                "proxy_url": os.getenv("PROXY_URL"),
-                "proxy_key": os.getenv("PROXY_KEY"),
-                "meili_url": os.getenv("MEILI_URL"),
-                "meili_key": os.getenv("MEILI_KEY"),
+                "proxy_url": os.getenv("PROXY_URL") or None,
+                "proxy_key": os.getenv("PROXY_KEY") or None,
+                "meili_url": os.getenv("MEILI_URL") or None,
+                "meili_key": os.getenv("MEILI_KEY") or None,
                 "meili_index": os.getenv("MEILI_INDEX", "qa_rag"),
                 "redis_url": os.getenv("REDIS_URL"),
                 "embedding_model_name": os.getenv("EMBEDDING_MODEL_NAME", "local-embeddings"),
@@ -162,6 +171,14 @@ class Settings(BaseModel):
                 ),
                 "github_token": os.getenv("GITHUB_TOKEN") or None,
                 "generated_test_dir": os.getenv("GENERATED_TEST_DIR", "tests"),
+                "ticket_test_repository": os.getenv("TICKET_TEST_REPOSITORY") or None,
+                "ticket_test_workflow": os.getenv("TICKET_TEST_WORKFLOW") or "ticket-tests.yml",
+                "test_request_bytes": os.getenv("TEST_REQUEST_BYTES") or 12000,
+                "test_case_approvers": frozenset(
+                    name.strip()
+                    for name in os.getenv("TEST_CASE_APPROVERS", "").split(",")
+                    if name.strip()
+                ),
                 "maintainers": frozenset(
                     name.strip()
                     for name in os.getenv("MAINTAINERS", "").split(",")

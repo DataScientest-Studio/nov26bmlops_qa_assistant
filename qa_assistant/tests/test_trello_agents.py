@@ -7,9 +7,7 @@ from langchain_openai.chat_models.base import OpenAIInvalidRequestError
 from langchain.agents.structured_output import StructuredOutputValidationError
 
 from backend.api.assistant_api.agents.trello_agents import (
-    LLMCodeReviewer,
-    LLMScenarioWriter,
-    LLMTestWriter,
+    LLMManualTestCaseWriter,
     LLMTicketTestWriter,
     TestGenerationFormatError as GenerationFormatError,
 )
@@ -29,26 +27,25 @@ def model(reply, seen):
     return ChatOpenAI(model="fake", base_url="http://local.invalid/v1", api_key="test", http_client=client)
 
 
-REVIEW = {"summary": "ok", "notes": [{"severity": "info", "criterion_id": "AC-1-1", "note": "n"}],
-          "questions": ["q"]}
-SCENARIOS = {"scenarios": [{"id": "S1", "criterion_id": "AC-1-1", "title": "t", "level": "unit",
-                            "preconditions": [], "steps": ["s"], "expected": "e", "basis": "b"}],
-             "questions": []}
+CASES = {"cases": [{"title": "t", "level": "e2e", "criterion_id": "AC-1-1", "criterion": "x",
+                    "preconditions": [], "steps": ["s"], "expected": "e", "basis": "x"}],
+         "questions": []}
 TESTS = {"imports": ["import pytest"],
-         "tests": [{"scenario_id": "S1", "criterion_id": "AC-1-1", "code": "def test_a():\n    pass\n"}],
-         "left_out": [{"scenario_id": "S2", "reason": "the function is not in the payload"}]}
+         "tests": [{"criterion_id": "AC-1-1", "code": "def test_a():\n    pass\n",
+                    "case_id": "TC-01", "extra_reason": ""}],
+         "left_out": []}
+BROKEN = {**CASES, "cases": [{**CASES["cases"][0], "level": "manual"}]}
 DATA = {"card": {"title": "TX-1", "description": "AC-1-1: x"}, "pull_request": {"files": []}}
 
 
-@pytest.mark.parametrize("agent,reply,call,marker", [
-    (LLMCodeReviewer, REVIEW, "review", "reviewing a pull request"),
-    (LLMScenarioWriter, SCENARIOS, "write", "writing test scenarios"),
-    (LLMTestWriter, TESTS, "write", "write pytest tests"),
+@pytest.mark.parametrize("agent,reply,marker", [
+    (LLMManualTestCaseWriter, CASES, "manual test cases"),
+    (LLMTicketTestWriter, TESTS, "approved manual test cases"),
 ])
-def test_each_step_sends_one_structured_request_and_validates_the_answer(agent, reply, call, marker):
+def test_each_step_sends_one_structured_request_and_validates_the_answer(agent, reply, marker):
     seen = []
 
-    result = getattr(agent(model(reply, seen)), call)(DATA)
+    result = agent(model(reply, seen)).write(DATA)
 
     assert seen[0]["response_format"]["type"] == "json_schema"
     assert [m["role"] for m in seen[0]["messages"]] == ["system", "user"]
@@ -58,10 +55,8 @@ def test_each_step_sends_one_structured_request_and_validates_the_answer(agent, 
 
 
 def test_an_answer_that_breaks_the_schema_is_rejected():
-    bad = {**SCENARIOS, "scenarios": [{**SCENARIOS["scenarios"][0], "id": "case one"}]}
-
     with pytest.raises(StructuredOutputValidationError):
-        LLMScenarioWriter(model(bad, [])).write(DATA)
+        LLMManualTestCaseWriter(model(BROKEN, [])).write(DATA)
 
 
 def test_held_out_identifiers_are_refused_before_any_model_call():
@@ -69,7 +64,7 @@ def test_held_out_identifiers_are_refused_before_any_model_call():
     data = {"card": {"title": "TX-1", "description": "see REF-007"}, "pull_request": {}}
 
     with pytest.raises(HeldOutDocument):
-        LLMCodeReviewer(model(REVIEW, seen)).review(data)
+        LLMTicketTestWriter(model(TESTS, seen)).write(data)
 
     assert seen == []
 
@@ -89,29 +84,19 @@ def sequence_model(replies, seen):
     return ChatOpenAI(model="fake", base_url="http://local.invalid/v1", api_key="test", http_client=client)
 
 
-def test_stray_items_inside_the_tests_list_are_dropped_and_real_tests_are_kept():
-    spilled = {"imports": [], "tests": [TESTS["tests"][0], "left_out", ":", []]}
-
-    result = LLMTestWriter(model(spilled, [])).write(DATA)
-
-    assert [t.scenario_id for t in result.tests] == ["S1"] and result.left_out == []
-
-
 def test_an_answer_that_breaks_the_format_is_asked_for_once_more():
     seen = []
-    bad = {**SCENARIOS, "scenarios": [{**SCENARIOS["scenarios"][0], "id": "case one"}]}
 
-    result = LLMScenarioWriter(sequence_model([bad, SCENARIOS], seen)).write(DATA)
+    result = LLMManualTestCaseWriter(sequence_model([BROKEN, CASES], seen)).write(DATA)
 
-    assert len(seen) == 2 and result.scenarios[0].id == "S1"
+    assert len(seen) == 2 and result.cases[0].level == "e2e"
 
 
 def test_a_second_broken_answer_is_an_error():
     seen = []
-    bad = {**SCENARIOS, "scenarios": [{**SCENARIOS["scenarios"][0], "id": "case one"}]}
 
     with pytest.raises(StructuredOutputValidationError):
-        LLMScenarioWriter(sequence_model([bad, bad], seen)).write(DATA)
+        LLMManualTestCaseWriter(sequence_model([BROKEN, BROKEN], seen)).write(DATA)
 
     assert len(seen) == 2
 
@@ -150,12 +135,14 @@ def test_ticket_writer_retries_only_provider_json_validation_error(failures):
     assert len(seen) == 2
     assert all(request["max_completion_tokens"] == 2048 for request in seen)
     request = seen[0]
-    conservative_size = (
+    request_bytes = (
         len(request["messages"][0]["content"].encode("utf-8"))
         + len(json.dumps(request["response_format"], ensure_ascii=True).encode("ascii"))
-        + REQUEST_PAYLOAD_BYTES + request["max_completion_tokens"] + 512
+        + REQUEST_PAYLOAD_BYTES
     )
-    assert conservative_size <= 8000
+    # English text and Python source take about three bytes or more per token.
+    estimated_tokens = request_bytes // 3 + request["max_completion_tokens"] + 512
+    assert estimated_tokens <= 8000  # tokens per minute of the default model
 
 
 def test_ticket_writer_does_not_retry_other_bad_requests():

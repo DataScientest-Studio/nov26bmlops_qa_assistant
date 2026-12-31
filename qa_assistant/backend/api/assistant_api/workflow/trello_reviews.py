@@ -125,6 +125,14 @@ def _label(board: TrelloClient, card_id: str, label: str) -> None:
     board.update_labels(card_id, add=(label,), remove=tuple(item for item in WORKFLOW_LABELS if item != label))
 
 
+def _failure_comment(reason: str, action_id: str) -> str:
+    return (
+        f"## QA Assistant review\n\nThe review could not be completed: {reason}\n\n"
+        "Fix the cause, then move the card from Draft to To Do again.\n\n"
+        f"<!-- qa-assistant-review-error:{action_id} -->"
+    )
+
+
 def process_review(queue: TrelloReviewQueue, job: dict, board: TrelloClient, services_factory) -> None:
     action_id, card_id = job["action_id"], job["card_id"]
     if job["ticket"]:
@@ -154,7 +162,9 @@ def process_review(queue: TrelloReviewQueue, job: dict, board: TrelloClient, ser
             source_platform="trello",
         )
         if review.status == ReviewStatus.BLOCKED:
-            queue.update(action_id, "ready_update", review_id=review.id, outcome="Review Error")
+            reason = review.report.summary if review.report else "The review was blocked."
+            queue.update(action_id, "ready_comment", review_id=review.id, outcome="Review Error",
+                         comment=_failure_comment(reason, action_id))
             logger.warning("Trello review blocked action_id=%s card_id=%s review_id=%s",
                            action_id, card_id, review.id)
             return
@@ -164,7 +174,8 @@ def process_review(queue: TrelloReviewQueue, job: dict, board: TrelloClient, ser
             raise ValueError("Trello review did not return a model assessment")
         comment = render_review_comment(review)
     except (ValueError, OSError, requests.RequestException, MeilisearchError) as exc:
-        queue.update(action_id, "ready_update", outcome="Review Error", error_type=type(exc).__name__)
+        queue.update(action_id, "ready_comment", outcome="Review Error", error_type=type(exc).__name__,
+                     comment=_failure_comment(f"{type(exc).__name__} while reviewing the card.", action_id))
         logger.error("Trello review failed action_id=%s error_type=%s", action_id, type(exc).__name__)
         return
     outcome = "Needs Answers" if review.status == ReviewStatus.AWAITING_CLARIFICATION else "AI Approved"
@@ -194,7 +205,7 @@ def process_comment(queue: TrelloReviewQueue, job: dict, board: TrelloClient) ->
         logger.error("Trello comment delivery uncertain action_id=%s", job["action_id"])
         return
     queue.update(job["action_id"],
-                 "ready_update" if job["outcome"] in {"Needs Answers", "format"} else "done")
+                 "ready_update" if job["outcome"] in {"Needs Answers", "format", "Review Error"} else "done")
     logger.info("Trello %s comment posted action_id=%s card_id=%s review_id=%s",
                 "format" if job["outcome"] == "format" else "review",
                 job["action_id"], job["card_id"], job["review_id"])

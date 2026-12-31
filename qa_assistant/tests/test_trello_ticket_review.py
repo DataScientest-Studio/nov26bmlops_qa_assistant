@@ -81,12 +81,11 @@ def test_review_uses_card_without_pr_and_applies_outcome(setup, status, label, l
         update, phase = job(queue)
         assert phase == "updating"
         process_update(queue, update, board)
-    if status != ReviewStatus.BLOCKED:
-        comment, phase = job(queue)
-        assert phase == "preparing"
-        assert board.card("c1").list_name == "To Do"
-        process_comment(queue, comment, board)
-        assert "QA Assistant review" in board.comments[-1][1]
+    comment, phase = job(queue)
+    assert phase == "preparing"
+    assert board.card("c1").list_name == "To Do"
+    process_comment(queue, comment, board)
+    assert "QA Assistant review" in board.comments[-1][1]
     if status != ReviewStatus.AWAITING_ASSESSMENT:
         update, phase = job(queue)
         assert phase == "updating"
@@ -273,6 +272,10 @@ def test_review_failure_returns_card_to_draft(setup):
     queue.enqueue(event)
     item, _ = job(queue)
     process_review(queue, item, board, lambda: SimpleNamespace(reviews=reviews))
+    item, phase = job(queue)
+    assert phase == "preparing"
+    process_comment(queue, item, board)
+    assert "could not be completed" in board.comments[-1][1]
     item, phase = job(queue)
     assert phase == "updating"
     process_update(queue, item, board)

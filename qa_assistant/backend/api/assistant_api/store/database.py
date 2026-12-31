@@ -138,6 +138,21 @@ CREATE TABLE IF NOT EXISTS trello_actions (
     detail TEXT,
     received_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ticket_test_runs (
+    action_id TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    repo TEXT,
+    head_sha TEXT,
+    head_ref TEXT,
+    run_id INTEGER,
+    run_url TEXT,
+    comment TEXT,
+    error_type TEXT,
+    dispatched_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS trello_review_jobs (
     action_id TEXT PRIMARY KEY,
     card_id TEXT NOT NULL,
@@ -172,7 +187,7 @@ CREATE TABLE IF NOT EXISTS manual_test_cases (
     source_action_id TEXT NOT NULL REFERENCES trello_test_case_jobs (action_id),
     source_card_id TEXT NOT NULL,
     ticket_id TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('draft', 'approved', 'linked')),
+    status TEXT NOT NULL CHECK (status IN ('draft', 'approved', 'linked', 'rejected')),
     payload_json TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK (revision > 0),
     content_hash TEXT NOT NULL,
@@ -181,7 +196,8 @@ CREATE TABLE IF NOT EXISTS manual_test_cases (
     index_error_type TEXT,
     approved_by TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    rejected_by TEXT
 );
 CREATE INDEX IF NOT EXISTS manual_test_cases_status ON manual_test_cases (status, created_at);
 CREATE TABLE IF NOT EXISTS manual_test_case_id_sequence (
@@ -195,6 +211,10 @@ CREATE TABLE IF NOT EXISTS manual_test_case_links (
     linked_by TEXT NOT NULL,
     created_at TEXT NOT NULL,
     PRIMARY KEY (case_id, card_id)
+);
+CREATE TABLE IF NOT EXISTS manual_test_case_label_requests (
+    card_id TEXT PRIMARY KEY,
+    ticket_id TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS manual_test_case_revisions (
     case_id TEXT NOT NULL REFERENCES manual_test_cases (case_id),
@@ -259,6 +279,35 @@ CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
 """
 
 
+def _allow_rejected_cases(connection: sqlite3.Connection) -> None:
+    """Rebuild a case table created before drafts could be rejected.
+
+    SQLite cannot change a CHECK constraint in place. Other tables refer to this one by
+    name, and this connection does not enforce foreign keys while it is replaced.
+    """
+    created = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='manual_test_cases'"
+    ).fetchone()[0]
+    if "'rejected'" in created:
+        return
+    start = SCHEMA.index("CREATE TABLE IF NOT EXISTS manual_test_cases (")
+    table = SCHEMA[start:SCHEMA.index("\n);", start) + 3]
+    columns = ", ".join(
+        row[1] for row in connection.execute("PRAGMA table_info(manual_test_cases)")
+    )
+    connection.execute(table.replace(
+        "IF NOT EXISTS manual_test_cases (", "manual_test_cases_new (", 1
+    ).rstrip(";"))
+    connection.execute(
+        f"INSERT INTO manual_test_cases_new ({columns}) SELECT {columns} FROM manual_test_cases"
+    )
+    connection.execute("DROP TABLE manual_test_cases")
+    connection.execute("ALTER TABLE manual_test_cases_new RENAME TO manual_test_cases")
+    connection.execute(
+        "CREATE INDEX manual_test_cases_status ON manual_test_cases (status, created_at)"
+    )
+
+
 class Database:
     def __init__(self, path: Path):
         self._path = Path(path)
@@ -279,12 +328,22 @@ class Database:
                     "ALTER TABLE trello_test_case_jobs "
                     "ADD COLUMN generation_outcome TEXT NOT NULL DEFAULT 'generated'"
                 )
+            links = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(manual_test_case_links)")
+            }
+            if "covers_json" not in links:
+                connection.execute(
+                    "ALTER TABLE manual_test_case_links "
+                    "ADD COLUMN covers_json TEXT NOT NULL DEFAULT '[]'"
+                )
             connection.execute(
                 "UPDATE trello_test_case_jobs SET ticket_id=( "
                 "SELECT MAX(ticket_id) FROM manual_test_cases "
                 "WHERE source_action_id=trello_test_case_jobs.action_id) "
                 "WHERE ticket_id IS NULL"
             )
+            _allow_rejected_cases(connection)
             connection.execute("COMMIT")
         except BaseException:
             if connection.in_transaction:

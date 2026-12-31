@@ -1,10 +1,15 @@
 name: TaxiFare tests
 on: [push, pull_request]
+# The tests include generated code, so the jobs get a read-only token that is not left on disk.
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.9.5"
@@ -22,6 +27,8 @@ jobs:
         working-directory: qa_assistant
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.9.5"

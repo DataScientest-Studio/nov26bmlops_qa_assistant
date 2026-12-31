@@ -45,10 +45,10 @@ Sources: [Trello webhook](../backend/api/assistant_api/routes/trello.py),
 
 | ID | Use case | Trigger and outcome |
 | --- | --- | --- |
-| [UC-15](./sequence-diagrams.md#uc-15-generate-manual-test-cases) | Generate manual test cases | A card with `Refinement_Completed` moves from To Do to In Progress. The assistant generates draft cases for uncovered acceptance criteria; hybrid RAG is required. |
+| [UC-15](./sequence-diagrams.md#uc-15-generate-manual-test-cases) | Generate manual test cases | A card with `Refinement_Completed` moves from To Do to In Progress. The assistant generates draft cases for uncovered acceptance criteria. |
 | UC-16 | Handle a missing prerequisite | If `Refinement_Completed` is missing, generation is skipped and the card receives retry guidance. |
 | UC-17 | Reuse existing coverage | If approved cases associated with the ticket already cover every criterion, no new draft is generated and the card receives an explanation. |
-| UC-18 | Review and approve a draft | A QA user reviews, edits, and approves draft cases in Streamlit. |
+| UC-18 | Review and decide on drafts | A listed approver reviews, edits, approves or rejects draft cases in Streamlit; `TC_Review_Completed` is added once every draft has a decision, the approved cases are indexed and a current criterion has one. Criteria without one are listed on the card. |
 | UC-19 | Index an approved case | Approval queues Meilisearch indexing. Index status is visible in the UI, and failed indexing can be retried. |
 | UC-20 | Check or link duplicates | Through the API, a user can check a draft against approved cases and link it to a matching case. These actions are not currently exposed in the Streamlit UI. |
 | UC-21 | Clear manual case data | An operator explicitly confirms `make flush-test-cases` to remove manual cases and their related records and index documents. |
@@ -56,17 +56,18 @@ Sources: [Trello webhook](../backend/api/assistant_api/routes/trello.py),
 Sources: [manual test-case workflow](../README.QA_ASSISTANT.md#manual-test-cases),
 [test-case API](../backend/api/assistant_api/routes/test_cases.py).
 
-## PR-based pytest generation
+## Pytest generation from approved cases
 
 | ID | Use case | Trigger and outcome |
 | --- | --- | --- |
-| [UC-22](./sequence-diagrams.md#uc-22-generate-pytest-tests-from-an-attached-pr) | Start test generation | A card moves from In Progress to Ready for test with `TC_Gen_Completed`, `Refinement_Completed`, and exactly one valid GitHub PR attachment. |
-| UC-23 | Collect PR and RAG context | The assistant gathers acceptance criteria, the attached PR's diff and head source, and retrieved specification and test context. |
-| UC-24 | Generate tests per criterion | The writer produces pytest tests or a reason for omitting each acceptance criterion. |
-| UC-25 | Validate generated code | The assistant checks syntax, names, criterion IDs, and disallowed operations; certain invalid outputs get one correction attempt. |
-| UC-26 | Publish a test PR | Valid tests are committed to a separate `qa-assistant/<ticket>-tests` branch, and a PR targets the attached PR's head branch. |
+| [UC-22](./sequence-diagrams.md#uc-22-generate-pytest-tests-from-an-attached-pr) | Start test generation | A card moves from In Progress to Ready for test with `Refinement_Completed`, exactly one GitHub PR attachment, a finished case review and at least one approved case. |
+| UC-23 | Collect PR and RAG context | The assistant gathers acceptance criteria, approved cases, the attached PR's diff and head source, and retrieved specification and test context. |
+| UC-24 | Generate tests per criterion | The writer produces pytest tests that follow the approved cases, or a reason for omitting a criterion. |
+| UC-25 | Validate generated code | The assistant checks syntax, names, criterion and case IDs, and disallowed operations; certain invalid outputs get one correction attempt. |
+| UC-26 | Publish a test PR | Valid tests are committed to a separate `qa-assistant/<ticket>-tests-<commit>` branch, and a PR targets the attached PR's head branch. |
 | UC-27 | Handle generation failure | A generation or publishing failure applies `Test_Gen_Error` and reports the failure on the card. |
-| UC-28 | Run and review tests | GitHub Actions runs checks for the generated PR; a human reviews the tests and decides whether to merge. |
+| UC-28 | Run and review tests | GitHub Actions runs checks for the generated PR; a human reviews the tests and merges them before Done. |
+| UC-32 | Run the ticket's unit tests | The same move runs the unit tests of the attached PR and comments counts and failing test names on the card. |
 
 The assistant does not execute or merge generated tests. Publishing supports
 same-repository PRs, not fork PRs.

@@ -87,35 +87,7 @@ class PipelineHistoryState(TypedDict, total=False):
     history: Annotated[list[dict], add]
 
 
-# Legacy review/scenario output and direct ticket-to-pytest output.
-class ReviewNote(BaseModel):
-    severity: Literal["info", "risk", "blocker"]
-    criterion_id: str | None
-    note: str = Field(min_length=1)
-
-
-class CodeReview(BaseModel):
-    summary: str = Field(min_length=1)
-    notes: list[ReviewNote]
-    questions: list[str]
-
-
-class Scenario(BaseModel):
-    id: str = Field(pattern=r"^S\d+$")
-    criterion_id: str = Field(pattern=r"^AC-\d+-\d+$")
-    title: str = Field(min_length=1)
-    level: Literal["unit", "integration", "e2e"]
-    preconditions: list[str]
-    steps: list[str] = Field(min_length=1)
-    expected: str = Field(min_length=1)
-    basis: str = Field(min_length=1)
-
-
-class ScenarioSet(BaseModel):
-    scenarios: list[Scenario]
-    questions: list[str]
-
-
+# Trello trigger: manual test cases and the tests written from them.
 class ManualTestCase(BaseModel):
     title: str = Field(min_length=1)
     level: Literal["integration", "e2e"]
@@ -162,43 +134,19 @@ class DuplicateCaseMatches(BaseModel):
     matches: list[DuplicateCaseMatch]
 
 
-class GeneratedTest(BaseModel):
-    scenario_id: str = Field(pattern=r"^S\d+$")
-    criterion_id: str = Field(pattern=r"^AC-\d+-\d+$")
-    code: str = Field(min_length=1)
-
-
-class LeftOutScenario(BaseModel):
-    scenario_id: str = Field(pattern=r"^S\d+$")
-    reason: str = Field(min_length=1)
-
-
-class GeneratedTests(BaseModel):
-    imports: list[str]
-    tests: list[GeneratedTest]
-    left_out: list[LeftOutScenario]
-
-    @model_validator(mode="before")
-    @classmethod
-    def drop_stray_items(cls, data: Any) -> Any:
-        """Models sometimes spill a key into a list ("tests": [{...}, "left_out", ":", []]).
-
-        The advertised schema stays strict; only items that are not objects are dropped, so
-        every real test is kept and a scenario that lost its test is reported as left out.
-        """
-        if not isinstance(data, dict):
-            return data
-        data = {**data}
-        for key in ("tests", "left_out"):
-            if isinstance(data.get(key), list):
-                data[key] = [item for item in data[key] if isinstance(item, dict | BaseModel)]
-        data.setdefault("left_out", [])
-        return data
-
-
 class GeneratedCriterionTest(BaseModel):
     criterion_id: str = Field(pattern=r"^AC-\d+-\d+$")
     code: str = Field(min_length=1)
+    # The approved manual case the test follows; empty for an extra risk-based test.
+    case_id: str
+    extra_reason: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_traceability(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            return {"case_id": "", "extra_reason": "", **data}
+        return data
 
 
 class OmittedCriterion(BaseModel):

@@ -35,6 +35,10 @@ class DuplicateCheckRequest(BaseModel):
     revision: int = Field(gt=0)
 
 
+class RejectionRequest(BaseModel):
+    revision: int = Field(gt=0)
+
+
 class ApprovalRequest(BaseModel):
     revision: int = Field(gt=0)
     reviewed_pool_version: str | None = Field(default=None, min_length=1)
@@ -51,6 +55,23 @@ def get_case_store() -> ManualTestCaseStore:
     return ManualTestCaseStore(Database(settings.database_path))
 
 
+def get_approvers() -> frozenset[str]:
+    settings = Settings.from_env()
+    return settings.test_case_approvers or settings.maintainers
+
+
+def approver(
+    user: str = Depends(get_current_user),
+    allowed: frozenset[str] = Depends(get_approvers),
+) -> str:
+    if user not in allowed:
+        raise HTTPException(
+            status_code=403,
+            detail="Only users listed in TEST_CASE_APPROVERS or MAINTAINERS may approve test cases.",
+        )
+    return user
+
+
 def get_pipeline() -> ManualTestCasePipeline:
     runtime = get_trello()
     if runtime is None or runtime.test_cases is None:
@@ -60,7 +81,7 @@ def get_pipeline() -> ManualTestCasePipeline:
 
 @router.get("")
 def list_cases(
-    status: Literal["draft", "approved", "linked"] | None = None,
+    status: Literal["draft", "approved", "linked", "rejected"] | None = None,
     user: str = Depends(get_current_user),
     store: ManualTestCaseStore = Depends(get_case_store),
 ) -> list[dict]:
@@ -164,7 +185,7 @@ def check_duplicates(
 def approve_case(
     case_id: str,
     body: ApprovalRequest,
-    user: str = Depends(get_current_user),
+    user: str = Depends(approver),
     store: ManualTestCaseStore = Depends(get_case_store),
 ) -> dict:
     try:
@@ -175,11 +196,26 @@ def approve_case(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@router.post("/{case_id}/reject")
+def reject_case(
+    case_id: str,
+    body: RejectionRequest,
+    user: str = Depends(approver),
+    store: ManualTestCaseStore = Depends(get_case_store),
+) -> dict:
+    try:
+        return store.reject(case_id, user, body.revision)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Test case not found.") from exc
+    except CaseConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post("/{case_id}/link-duplicate")
 def link_duplicate(
     case_id: str,
     body: LinkDuplicateRequest,
-    user: str = Depends(get_current_user),
+    user: str = Depends(approver),
     store: ManualTestCaseStore = Depends(get_case_store),
 ) -> dict:
     try:

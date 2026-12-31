@@ -195,6 +195,17 @@ def test_manual_case_can_be_saved_as_new_without_other_review_actions(api):
     assert api.post.call_args.args[0].endswith("/tc-123/approve")
 
 
+def test_manual_case_draft_can_be_rejected(api):
+    app = open_page("Test case review")
+    app.selectbox[0].select("tc-123").run()
+
+    next(item for item in app.button if item.label == "Reject draft").click().run()
+
+    assert not app.exception
+    assert api.post.call_args.args[0].endswith("/tc-123/reject")
+    assert api.post.call_args.kwargs["json"] == {"revision": 1}
+
+
 def test_approval_waits_for_explicit_selection_before_loading_next_draft(api):
     second_case = deepcopy(CASE)
     second_case.update(case_id="tc-456", ticket_id="TX-108")

@@ -192,18 +192,41 @@ def test_publishing_creates_the_branch_commits_the_file_and_opens_one_pull_reque
     assert all("GHTOKEN" not in p for _, p, _ in session.calls)
 
 
-def test_publishing_again_reuses_the_branch_and_the_open_pull_request():
+def test_publishing_again_returns_the_open_pull_request_and_writes_nothing():
     gh, session = github({
-        ("GET", "/repos/acme/taxi/pulls"): FakeResponse(data=[{"html_url": "https://github.com/acme/taxi/pull/9"}]),
-        ("GET", "/repos/acme/taxi/git/ref/heads/b"): FakeResponse(data={"ref": "x"}),
-        ("GET", "/repos/acme/taxi/contents/tests/t.py"): FakeResponse(data={"sha": "old"}),
-        ("PUT", "/repos/acme/taxi/contents/tests/t.py"): FakeResponse(data={})})
+        ("GET", "/repos/acme/taxi/pulls"): FakeResponse(data=[{"html_url": "https://github.com/acme/taxi/pull/9"}])})
 
     url = gh.publish(pull(), branch="b", files={"tests/t.py": "x"}, title="t", body="b")
 
     assert url.endswith("/pull/9")
-    assert next(k["json"] for m, p, k in session.calls if m == "PUT")["sha"] == "old"
-    assert not any(m == "POST" for m, _, _ in session.calls)
+    assert all(method == "GET" for method, _, _ in session.calls)
+
+
+def _existing_branch(sha_on_branch, sha_at_head):
+    return {
+        ("GET", "/repos/acme/taxi/pulls"): FakeResponse(data=[]),
+        ("GET", "/repos/acme/taxi/git/ref/heads/b"): FakeResponse(data={"ref": "x"}),
+        ("GET", "/repos/acme/taxi/contents/tests/t.py"): lambda kw: FakeResponse(
+            data={"sha": sha_on_branch if kw["params"]["ref"] == "b" else sha_at_head}),
+        ("PUT", "/repos/acme/taxi/contents/tests/t.py"): FakeResponse(data={}),
+        ("POST", "/repos/acme/taxi/pulls"): FakeResponse(data={"html_url": "https://github.com/acme/taxi/pull/9"}),
+    }
+
+
+def test_a_file_edited_on_the_branch_is_not_written_over():
+    gh, session = github(_existing_branch("edited-by-reviewer", "old"))
+
+    gh.publish(pull(), branch="b", files={"tests/t.py": "x"}, title="t", body="b")
+
+    assert not any(method == "PUT" for method, _, _ in session.calls)
+
+
+def test_a_file_untouched_since_the_reviewed_commit_is_updated():
+    gh, session = github(_existing_branch("old", "old"))
+
+    gh.publish(pull(), branch="b", files={"tests/t.py": "x"}, title="t", body="b")
+
+    assert next(k["json"] for m, _, k in session.calls if m == "PUT")["sha"] == "old"
 
 
 def test_a_pull_request_from_a_fork_is_not_written_to():

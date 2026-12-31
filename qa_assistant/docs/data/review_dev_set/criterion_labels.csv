@@ -1,0 +1,35 @@
+ticket_id,criterion_id,label,basis
+TX-101,AC-101-1,clear,5.1: bounds are inclusive and listed per field
+TX-101,AC-101-2,clear,5.2: 422 with the sorted names of the faulty fields
+TX-101,AC-101-3,clear,"5.1: every field has a default, so an empty object is valid"
+TX-101,AC-101-4,clear,"5.2: validation happens first, so 422 even without a model"
+TX-101,AC-101-5,clear,5.1: the API bounds equal the validation ranges of section 2
+TX-102,AC-102-1,clear,5.2: 200 with the fare rounded to 2 decimals and the model version
+TX-102,AC-102-2,clear,5.2: 503 without a model; the model is never loaded during a request
+TX-102,AC-102-3,clear,5.2: 500 with a fixed message and no internal error text
+TX-102,AC-102-4,clear,"5.2: logs name the faulty fields, never their values"
+TX-103,AC-103-1,clear,5.3: 503 when no model is loaded
+TX-103,AC-103-2,clear,5.3: 503 when the smoke prediction raises
+TX-103,AC-103-3,clear,5.3: 200 with the version and the smoke fare
+TX-104,AC-104-1,clear,5.4: no champion returns False and keeps the state; 503 follows from 5.2
+TX-104,AC-104-2,clear,5.4: a different champion version is loaded and remembered
+TX-104,AC-104-3,clear,5.4: the same version loads nothing
+TX-105,AC-105-1,clear,"1: renamed columns; 9 features then total_fare, in that order"
+TX-105,AC-105-2,clear,1: ValueError naming the sorted missing required columns
+TX-105,AC-105-3,clear,"1: pickup_weekday is 1 Monday to Friday, 0 on the weekend"
+TX-105,AC-105-4,clear,1: absent or empty optional components count as 0
+TX-106,AC-106-1,clear,2: quarantine reason has the form column: check
+TX-106,AC-106-2,clear,"2: missing, infinite and non-numeric values count as missing"
+TX-106,AC-106-3,clear,"2: strictly more than 20% fails, exactly 20% passes"
+TX-106,AC-106-4,clear,"2: fewer than 100 valid rows fails, exactly 100 passes"
+TX-106,AC-106-5,clear,2: limits come from config/pipeline.yml
+TX-107,AC-107-1,clear,3: ValueError before any download
+TX-107,AC-107-2,clear,3: the second ingestion of the same source writes nothing
+TX-107,AC-107-3,clear,3: quarantined rows go to quarantine_trips with their reason
+TX-108,AC-108-1,clear,4: candidate and champion are scored on the same validation split
+TX-108,AC-108-2,clear,4: promoted when no champion or strictly lower RMSE; a tie keeps the champion
+TX-108,AC-108-3,clear,"4: every candidate is registered, with metrics, parameters and sample"
+TX-108,AC-108-4,clear,4: the alias moves only after the model and artifacts are stored
+TX-109,AC-109-1,ambiguous,no latency target and no percentile; the specification states no latency requirement
+TX-110,AC-110-1,ambiguous,'significant' has no measure or threshold; the specification has no retraining trigger on data change
+TX-111,AC-111-1,ambiguous,"no metric, dataset, baseline version or margin for 'more accurate than today'"

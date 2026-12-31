@@ -3,8 +3,9 @@
 This diagram summarizes the components involved in the
 [use cases](./use-cases.md); see also the
 [Trello sequence diagrams](./sequence-diagrams.md). The TaxiFare source is
-context for the assistant; the assistant does not run its generated tests.
-GitHub Actions runs tests on a PR checkout, and a human reviews the result.
+context for the assistant; the assistant does not run tests itself. GitHub
+Actions runs them on a PR checkout, the assistant comments the result of the
+ticket's run on the card, and a human reviews the result.
 
 ```mermaid
 flowchart LR
@@ -71,6 +72,7 @@ flowchart LR
     PROM -.->|Scrape metrics| API
 
     GITHUB -->|Push or PR| CI
+    WORK -->|Start ticket test run, read result| CI
     CI -->|Checkout and run tests| CHECKOUT
 ```
 
