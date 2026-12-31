@@ -14,7 +14,8 @@ def test_cases_page():
     if notice:
         st.success(notice)
     st.caption(
-        "Review and edit each draft, then save your edits or approve it as a new case."
+        "Review and edit each draft, then approve or reject it. Test generation waits "
+        "until every draft of the ticket has a decision."
     )
 
     approved = api_get("/test-cases?status=approved")
@@ -40,6 +41,8 @@ def test_cases_page():
                 summary = "all criteria already covered; no new cases"
             elif outcome == "validation_failed":
                 summary = "no valid cases"
+            elif outcome == "generation_error":
+                summary = "generation failed"
             elif outcome == "generated_with_warnings":
                 summary = f"{job['case_count']} case(s); some candidates excluded"
             else:
@@ -50,6 +53,7 @@ def test_cases_page():
             if outcome in {
                 "already_covered",
                 "validation_failed",
+                "generation_error",
                 "generated_with_warnings",
             }:
                 if job.get("comment"):
@@ -180,6 +184,18 @@ def test_cases_page():
             st.session_state.manual_test_case_notice = (
                 "Case approved as a new case. Indexing has been queued automatically."
             )
+            st.session_state["reset_manual_test_case_selection"] = True
+            st.rerun()
+
+    if st.button("Reject draft", key=f"reject-case-{selected_id}"):
+        result = api_post(
+            API_URL,
+            f"/test-cases/{selected_id}/reject",
+            {"revision": draft["revision"]},
+            authenticated=True,
+        )
+        if result is not None:
+            st.session_state.manual_test_case_notice = "Draft rejected."
             st.session_state["reset_manual_test_case_selection"] = True
             st.rerun()
 

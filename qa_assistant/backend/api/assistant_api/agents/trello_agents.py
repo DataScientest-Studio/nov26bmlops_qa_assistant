@@ -9,6 +9,7 @@ from typing import TypeVar
 from langchain.agents import create_agent
 from langchain.agents.structured_output import ProviderStrategy, StructuredOutputValidationError
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from langchain_openai.chat_models.base import OpenAIInvalidRequestError
@@ -43,32 +44,49 @@ class TestGenerationRateLimitError(Exception):
 class _StructuredStep:
     def __init__(
         self, model: BaseChatModel, prompt: ChatPromptTemplate, schema: type[T],
-        *, retry_provider_json: bool = False,
+        *, retry_provider_json: bool = False, retry_model: BaseChatModel | None = None,
+        retry_instruction: str | None = None,
     ) -> None:
         self._prompt = prompt
         self._schema = schema
         self._retry_provider_json = retry_provider_json
+        self._retry_instruction = retry_instruction
         self._agent = create_agent(
             model=model,
             tools=[],
             system_prompt=prompt.messages[0].format(),
             response_format=ProviderStrategy(schema),
         )
+        self._retry_agent = (
+            create_agent(
+                model=retry_model,
+                tools=[],
+                system_prompt=prompt.messages[0].format(),
+                response_format=ProviderStrategy(schema),
+            )
+            if retry_model is not None else self._agent
+        )
 
     def run(self, data: dict) -> T:
         payload = json.dumps(data, ensure_ascii=True)
         refuse_held_out("trello", payload)
         messages = self._prompt.format_messages(payload=payload)
+        request_messages = messages[1:]
+        agent = self._agent
         attempt = 0
         rate_limit_retried = False
         while attempt < ATTEMPTS:
             try:
-                response = self._agent.invoke({"messages": messages[1:]})
+                response = agent.invoke({"messages": request_messages})
             except StructuredOutputValidationError:
-                # the model answered in a broken format; a second answer is usually well formed
                 attempt += 1
                 if attempt == ATTEMPTS:
                     raise
+                agent = self._retry_agent
+                if self._retry_instruction:
+                    request_messages = [
+                        *messages[1:], HumanMessage(content=self._retry_instruction)
+                    ]
                 continue
             except OpenAIInvalidRequestError as exc:
                 if not self._retry_provider_json or not re.search(
@@ -102,8 +120,15 @@ class _StructuredStep:
 
 
 class LLMManualTestCaseWriter:
-    def __init__(self, model: BaseChatModel) -> None:
-        self._step = _StructuredStep(model, manual_test_case_prompt, ManualTestCaseSet)
+    def __init__(self, model: BaseChatModel, *, retry_model: BaseChatModel | None = None) -> None:
+        self._step = _StructuredStep(
+            model, manual_test_case_prompt, ManualTestCaseSet, retry_model=retry_model,
+            retry_instruction=(
+                "The previous response did not match the required schema. Return a corrected "
+                "response with only complete test case objects in the cases array; do not use "
+                "empty strings or null as placeholders. If there are no cases, use an empty array."
+            ),
+        )
 
     def write(self, data: dict) -> ManualTestCaseSet:
         return self._step.run(data)

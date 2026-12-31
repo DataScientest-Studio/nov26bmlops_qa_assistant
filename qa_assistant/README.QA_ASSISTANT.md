@@ -630,6 +630,25 @@ nonzero if either assessment has invalid citations. To select a different
 ticket or local model, use for example
 `make eval-review EVAL_REVIEW_ARGS="--ticket TX-109 --model qwen3-14b-mlx"`.
 
+### Scoring model reviews against labelled criteria
+
+`make eval-review-quality` reviews every catalogue ticket under two contexts
+(the passages the workflow retrieves, and the whole specification as one
+passage), for several runs, and scores the findings against
+`docs/data/review_dev_set/criterion_labels.csv`. Each criterion is labelled
+`clear` (its wording and the cited section settle the behaviour) or `ambiguous`
+(a decision is left open). The labels are used only for scoring: they sit outside
+every folder the assistant can read and are never sent to a model. The command
+needs the services of `make rag-up`, a filled index (`make ingest`) and a provider
+key; it calls Groq directly (`GROQ_API_KEY` from `.env`, tracing off) with
+`openai/gpt-oss-20b` by default. Options go in `EVAL_REVIEW_QUALITY_ARGS`, for
+example `"--model openai/gpt-oss-120b --runs 2 --conditions retrieved --out result.json"`.
+Every run spends provider quota: a full default run is about 66 calls and used most of
+a daily token allowance of a free Groq key. A finding on a `clear` criterion is not
+counted as wrong; it is counted as a flag that a reviewer must read, and the output
+lists the questions for manual classification. The labels are single-reviewer labels
+and need confirmation by a second team member.
+
 ### Experimental Docker local model
 
 The optional `local-llm` profile serves Qwen3.5-4B Q4_K_M with llama.cpp on CPU.
@@ -697,6 +716,15 @@ identities. The returned excerpt is checked against what the model saw; missing
 or changed chunks and an unavailable index produce an error, not a stored-text
 fallback. Reviews created before source indices were saved cannot use this
 lookup.
+
+`make feedback-report` reads the saved votes and groups them by specification section:
+helpful and not helpful counts, sections with at least three votes and a helpful rate
+below 0.5, and the passages voted down with their ticket and criterion
+(`FEEDBACK_REPORT_ARGS="--json --min-votes 5"` changes the output and the minimum). A vote
+counts only while the review still holds the exact citation or finding it was given on, and
+the report does not name voters. It changes nothing: a person reads it and decides whether a
+voted-down passage points at a chunking problem, a wrong retrieval or a case to add to the
+dev set.
 
 The authenticated `GET /reviews/{review_id}/feedback` returns counts and the
 current user's vote for each rated source. To submit a vote, `POST` to the same
@@ -804,7 +832,8 @@ ticket-review flow remains controlled by `TRELLO_REVIEW_ENABLED`.
 
 When a card moves from the configured `In Progress` list to `Ready for test`, the
 assistant writes pytest tests from the ticket's **approved manual test cases**. The card
-needs `Refinement_Completed`, exactly one GitHub pull request attachment and at least one
+needs `Refinement_Completed`, exactly one GitHub pull request attachment, a finished case
+review (no draft without a decision, every approved case indexed) and at least one
 criterion with an approved case. When something is missing, the card gets a comment that
 says what; nothing is generated. No extra label is needed.
 
@@ -820,7 +849,9 @@ or specification. Every test is marked for traceability:
 ```
 
 An extra test has `case: none` and a comment with the reason. Criteria without an approved
-case, and approved cases that got no test, are listed in the pull request and on the card.
+case, and approved cases that no test is marked with, are listed in the pull request and on
+the card. When the model puts several tests in one answer item, it is asked once to separate
+them; if it does not, the tests are kept and marked for the reviewer to check.
 A case counts for a criterion only while the criterion keeps the text it was approved for.
 
 Each criterion is a separate model request, limited to `TEST_REQUEST_BYTES` bytes
@@ -828,8 +859,11 @@ Each criterion is a separate model request, limited to `TEST_REQUEST_BYTES` byte
 and its cases are never cut. A provider JSON error or rate limit is retried once.
 
 Generated code is checked for criterion and case ids, syntax, missing names, imports from
-an allowed list and calls that reach the environment, files, processes or the network. An
-unresolved name or stray top-level code gets one correction attempt. **This check is not a
+an allowed list and calls that reach the environment, files, processes or the network.
+`requests` and `httpx` may be named only to replace them with `monkeypatch.setattr` or to
+raise their exceptions. A bare module name in the import list is read as an import. An
+refused answer gets one correction attempt and passes the same checks again. A
+criterion whose answer is still refused is left out with the reason; the others are kept. **This check is not a
 sandbox**: review the test pull request before merging it.
 
 The tests go to a `qa-assistant/<ticket>-tests-<commit>` branch and a separate pull request
@@ -848,15 +882,21 @@ access. Hybrid retrieval is not required.
 ### Manual test cases
 
 The board needs the `Refinement_Completed`, `TC_Gen_In_Progress`, `TC_Gen_Completed`,
-`Review_Error`, and `blocked` labels. When a card with
+`TC_Review_Completed`, `Review_Error`, and `blocked` labels. When a card with
 the `Refinement_Completed` label moves from `To Do` to `In Progress`, the
 assistant parses the card's explicit acceptance criteria and uses only specification
 sections referenced by that card to clarify them; specification-only requirements do not
 create standalone cases. Approved cases already associated with that ticket (including
 explicit ticket links) are used to identify covered criteria. Only uncovered criteria are
 sent for generation. If all criteria are covered, no draft is created, the card receives an
-explanatory comment. `TC_Gen_Completed` is added only when every criterion has an approved
-case; drafts alone do not set it.
+explanatory comment.
+
+`TC_Gen_Completed` means generation succeeded and its comment is on the card: the drafts
+are ready for review. `TC_Review_Completed` means every draft of the ticket has a decision
+(approved, linked as duplicate or rejected), every approved case is indexed and at least one
+current criterion has an approved case. The test step requires the same. The card comment
+then lists the criteria that have no approved case; it also reports a failed indexing job,
+or a review that approved nothing. Both labels are removed when generation starts again.
 
 Generated cases must use an exact ticket criterion ID and text and cite the criterion in
 their basis. Invalid cases are excluded; valid cases are retained and Trello receives a
@@ -869,9 +909,15 @@ receives a short comment with the case count and an instruction to use the Strea
 **Test case review** page. Without `Refinement_Completed`, generation is skipped and the comment explains
 how to retry the transition.
 
-QA reviews each draft in Streamlit and can save edits or approve it as a new case. Only users
-listed in `TEST_CASE_APPROVERS` (or `MAINTAINERS` when that is empty) may approve or link a
-case; with neither set, approval is refused.
+If the model returns an invalid structured response, the assistant retries once with
+format guidance and, when using LiteLLM, bypasses cache reads for that retry. If the
+second response is also invalid, no drafts are created and the card receives an error
+comment. For other caught generation errors, the assistant also attempts to post an error
+comment with retry guidance. When comment delivery is uncertain, inspect the card before retrying.
+
+QA reviews each draft in Streamlit and can save edits, approve it as a new case or reject
+it. Only users listed in `TEST_CASE_APPROVERS` (or `MAINTAINERS` when that is empty) may
+approve, link or reject a case; with neither set, these actions are refused.
 Streamlit does not provide similar-case checking or ticket-linking actions. The approved-case
 table continues to show ticket IDs already associated with each case. Recent generations
 show the ticket ID and generation time.
@@ -880,8 +926,8 @@ shows the case ID, title, linked tickets, indexing status, and any indexing erro
 Approval automatically queues Meilisearch indexing; the index status is visible in the
 page and failed indexing can be retried there. Approved cases are included in the lexical
 and TEI hybrid RAG index. Ticket generation uses approved cases associated with the same
-ticket directly from SQLite for coverage and context, so generation does not wait for the
-index.
+ticket directly from SQLite for coverage and context, so case generation does not wait for
+the index. Test generation does.
 
 To clear manual test-case data from SQLite and Meilisearch for a fresh test run, start the
 RAG profile and run `make flush-test-cases`. The command asks for the exact confirmation
@@ -1073,8 +1119,16 @@ The RAG retrieval evaluation workflow runs on pull requests, every Monday at
 03:17 UTC, and through GitHub Actions' manual trigger. It ingests into a fresh
 Meilisearch service and runs `make eval-live`; results appear in the job summary
 and as an artifact retained for 30 days. Scheduled and manual runs require the
-workflow to be present on the default branch. The job reports measurements but
-does not enforce a recall or MRR threshold or evaluate LLM review quality.
+workflow to be present on the default branch. The job fails when recall@3 drops
+below 0.90, recall@5 below 0.95 or MRR below 0.90 (`EVAL_LIVE_MINIMUMS` in the
+`Makefile`; the measured values are 0.935, 0.984 and 0.938, so the minimums sit just
+under them). The command exits with status 3 and prints each missed minimum. It does
+not evaluate model review quality; `make eval-review-quality` does that and needs a
+provider key, so it is not part of the workflow.
+
+`make ingest`, `make eval`, `make eval-live` and `make feedback-report` blank the model
+and index settings they do not use, so they behave the same with or without a local
+`.env`. The tests ignore a local `.env` for the same reason.
 
 ### Model fallback
 
@@ -1098,9 +1152,11 @@ then run `make monitoring`. It starts Grafana, Prometheus and cAdvisor:
 Both are bound only to localhost. The password is applied when the
 `grafana_data` volume is first created; change it later in Grafana.
 
-Prometheus also scrapes LiteLLM's authenticated `/metrics` using `PROXY_KEY`
-via a Compose secret. This gives the Prometheus container the proxy master key,
-so access to that container must be restricted. LiteLLM's
+Prometheus scrapes LiteLLM's separate metrics listener at `litellm:4001`, without
+the proxy master key. This listener has no authentication and is not published
+to the host; any container on the application network can read its metrics,
+which may include client and user labels. Only connect trusted containers to
+that network. LiteLLM's
 `litellm_cache_hits_metric_total` and `litellm_cache_misses_metric_total` expose
 the cache status reported by LiteLLM. Its `litellm_cache cache_hit=...` log
 records `true`, `false`, or `unknown` without logging requests or responses;
@@ -1109,6 +1165,12 @@ lookup was attempted. With LiteLLM v1.104.0, a tested Redis miss and a
 cache-bypassed request both reported `unknown` rather than `false`, so the
 built-in miss counter cannot be relied on as a complete miss count. Failed
 requests do not produce this success log.
+
+After upgrading an already running stack to this configuration, recreate
+LiteLLM and Prometheus so they pick up the new listener and scrape target:
+`docker compose up -d --no-deps litellm`, then
+`docker compose --profile monitoring up -d --no-deps --force-recreate prometheus`.
+Recreating LiteLLM briefly interrupts model requests.
 
 Grafana loads its data source, dashboards and alert rules from
 [`monitoring/grafana/`](monitoring/grafana/):
@@ -1436,8 +1498,28 @@ Setup:
 3. `GITHUB_TOKEN` needs Actions read and write and Pull requests read on that repository.
 
 Only pull requests of that repository are run; pull requests from forks are refused. The
-workflow is always dispatched on `main`, has a read-only token and receives no secrets. The
+workflow is always dispatched on `main`, has a read-only token and receives no secrets. pytest
+runs without network access; the dependencies are installed before that, with access, and the
+tests can still use the workspace, so the job is not a sandbox. The
 counts and test names come from a report written by the tested code, so the run conclusion
 shown by GitHub is the authoritative result. A run that has not finished after 60 minutes is
 reported as such.
 
+
+## Evaluating retrieval over code and test generation
+
+`make eval-code` and `make eval-code-live` score the retrieval of application source and
+existing tests against `docs/data/retrieval_dev_set/code_labels.csv`.
+
+To try steps 2 and 3 for a ticket with the real model without publishing anything, run from
+`qa_assistant/` with the `rag` profile and LiteLLM up:
+
+```bash
+PROXY_URL=http://localhost:4000 MEILI_URL=http://localhost:7700 SUT_CHECKOUT_PATH=.. \
+LITELLM_MODEL=groq-gpt-oss TRELLO_ENABLED= GITHUB_ENABLED= \
+uv run python -m backend.api.assistant_api.evaluation.test_generation \
+  --ticket TX-107 --pull-url <pull request URL> --out /tmp/tx-107
+```
+
+It approves every drafted case by itself, so it does not judge case quality. Read the written
+file and run it on the pull request's branch.

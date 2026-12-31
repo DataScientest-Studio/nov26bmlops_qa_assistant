@@ -31,6 +31,8 @@ from backend.api.assistant_api.workflow.acceptance import (
     ticket_id_of,
 )
 from backend.api.assistant_api.workflow.generation_support import (
+    ALLOWED_IMPORTS,
+    PATCHABLE_IMPORTS,
     DIFF_LIMIT,
     MESSAGE_LIMIT,
     SOURCE_FILE_LIMIT,
@@ -49,6 +51,7 @@ from backend.api.assistant_api.workflow.generation_support import (
 )
 
 logger = logging.getLogger("qa_assistant.trello")
+BARE_MODULE = re.compile(r"[A-Za-z_]\w*(\.\w+)*(\s+as\s+\w+)?")
 
 REFINEMENT_LABEL = "Refinement_Completed"
 TEST_GEN_ERROR = "Test_Gen_Error"
@@ -208,6 +211,7 @@ def _request_for_criterion(
     request = {
         "card": {"title": card.name, "description": description},
         "acceptance_criteria": [criterion],
+        "allowed_imports": sorted(ALLOWED_IMPORTS | PATCHABLE_IMPORTS),
         "approved_test_cases": [
             {
                 "case_id": item["case_id"],
@@ -302,6 +306,8 @@ class TicketTestWriter(Protocol):
 
 class ApprovedCases(Protocol):
     def approved_cases_for_ticket(self, ticket_id: str) -> list[dict[str, Any]]: ...
+
+    def review_status(self, ticket_id: str) -> dict[str, list[str]]: ...
 
 
 class TrelloTestGeneration:
@@ -528,6 +534,10 @@ class TrelloTestGeneration:
             return self._not_generated(card, "Attach exactly one GitHub pull request to the card.")
         criteria = self._criteria(card.desc)
         ticket_id = ticket_id_of(card.name)
+        if pending := _pending_review(self._cases.review_status(ticket_id)):
+            return self._not_generated(
+                card, f"{pending} Finish the review, then move the card back and forth again."
+            )
         approved = cases_by_criterion(
             {item["criterion_id"]: item["text"] for item in criteria},
             self._cases.approved_cases_for_ticket(ticket_id),
@@ -601,21 +611,66 @@ class TrelloTestGeneration:
         case_ids = {criterion["criterion_id"]: {item["case_id"] for item in cases}}
         result = self._tests.write(request(generated))
         try:
-            validate_criterion_tests(result, batch, require_tests=False, case_ids=case_ids)
-        except (MissingGeneratedNames, InvalidGeneratedTestShape) as exc:
-            if isinstance(exc, MissingGeneratedNames) and exc.names == {"pytest"}:
-                result = result.model_copy(update={"imports": [*result.imports, "import pytest"]})
-            else:
-                feedback = {"problems_to_fix": [str(exc)]}
-                try:
-                    repair_request = request(
-                        generated, {**feedback, "previous_answer": result.model_dump()}
+            try:
+                validate_criterion_tests(result, batch, require_tests=False, case_ids=case_ids)
+            except WorkflowError as exc:
+                if isinstance(exc, MissingGeneratedNames) and exc.names == {"pytest"}:
+                    result = result.model_copy(
+                        update={"imports": [*result.imports, "import pytest"]}
                     )
-                except TestRequestBudgetExceeded:
-                    logger.info("Regenerating tests without oversized previous answer")
-                    repair_request = request(generated, feedback)
-                result = self._tests.write(repair_request)
-            validate_criterion_tests(result, batch, require_tests=False, case_ids=case_ids)
+                else:
+                    # One correction. Nothing has run, and the new answer passes the
+                    # same checks.
+                    feedback = {"problems_to_fix": [str(exc)]}
+                    try:
+                        repair_request = request(
+                            generated, {**feedback, "previous_answer": result.model_dump()}
+                        )
+                    except TestRequestBudgetExceeded:
+                        logger.info("Regenerating tests without oversized previous answer")
+                        repair_request = request(generated, feedback)
+                    result = self._tests.write(repair_request)
+                validate_criterion_tests(result, batch, require_tests=False, case_ids=case_ids)
+        except WorkflowError as exc:
+            # A refused answer costs its own criterion only; none of its code is used.
+            logger.warning("Generated tests refused criterion_id=%s", criterion["criterion_id"])
+            return GeneratedCriterionTests(imports=[], tests=[], left_out=[
+                {"criterion_id": criterion["criterion_id"], "reason": str(exc)[:300]}
+            ])
+        if len(cases) > 1 and _shared_blocks(result):
+            return self._separate_tests(result, batch, case_ids, generated, request)
+        return result
+
+    def _separate_tests(
+        self,
+        result: GeneratedCriterionTests,
+        batch: Sequence[dict[str, str]],
+        case_ids: Mapping[str, set[str]],
+        generated: GeneratedCriterionTests,
+        request: Callable[..., dict],
+    ) -> GeneratedCriterionTests:
+        """Ask once for one item per test, so that each test names its own case.
+
+        The answer already passed every check, so it is kept unless the new one passes
+        them too, has no fewer tests and shares fewer items.
+        """
+        problem = {"problems_to_fix": [
+            "Several test functions share one tests item and so one case_id. Put each test "
+            "function in its own tests item with the case_id of the case it follows."
+        ]}
+        try:
+            try:
+                repair = request(generated, {**problem, "previous_answer": result.model_dump()})
+            except TestRequestBudgetExceeded:
+                return result
+            corrected = self._tests.write(repair)
+            validate_criterion_tests(corrected, batch, require_tests=False, case_ids=case_ids)
+        except Exception as exc:
+            logger.warning("Keeping the first test answer: %s", type(exc).__name__)
+            return result
+        if (_function_count(corrected) >= _function_count(result)
+                and _shared_blocks(corrected) < _shared_blocks(result)):
+            return corrected
         return result
 
     def _publish(
@@ -650,7 +705,7 @@ class TrelloTestGeneration:
             f"\n- {item['criterion_id']} was left out: {item['reason']}" for item in omitted
         )
         if uncovered:
-            omitted_text += f"\n- Approved cases without a test: {', '.join(uncovered)}"
+            omitted_text += f"\n- {_unmarked_cases(uncovered)}"
         self._board.add_comment(
             card.id,
             f"Generated pytest tests for {len(accepted)} test group(s): {url}\n"
@@ -664,8 +719,44 @@ class TrelloTestGeneration:
         return "tests_ready"
 
 
+def _functions(code: str) -> list[str]:
+    """The source of each top-level test function, with its comments and decorators."""
+    lines = code.splitlines()
+    ends = [node.end_lineno for node in ast.parse(code).body]
+    return [
+        "\n".join(lines[start:end]).strip("\n")
+        for start, end in zip([0, *ends[:-1]], ends)
+    ]
+
+
+def _function_count(answer: GeneratedCriterionTests) -> int:
+    return sum(len(ast.parse(item.code).body) for item in answer.tests)
+
+
+def _shared_blocks(answer: GeneratedCriterionTests) -> int:
+    return sum(len(ast.parse(item.code).body) > 1 for item in answer.tests)
+
+
+def _pending_review(status: Mapping[str, Sequence[str]]) -> str:
+    reasons = [
+        ("drafts", "These draft cases have no decision yet"),
+        ("indexing", "These approved cases are still being indexed"),
+        ("failed", "Indexing failed for these approved cases"),
+    ]
+    return " ".join(
+        f"{text}: {', '.join(status[key])}." for key, text in reasons if status.get(key)
+    )
+
+
 def _case_ids(approved: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, set[str]]:
     return {key: {item["case_id"] for item in cases} for key, cases in approved.items()}
+
+
+def _unmarked_cases(cases: Sequence[str]) -> str:
+    return (
+        f"No generated test is marked with: {', '.join(cases)}. Check the test file; "
+        "a test may still cover it."
+    )
 
 
 def _cases_without_test(
@@ -684,7 +775,9 @@ def validate_criterion_tests(
 ) -> tuple[list[GeneratedCriterionTest], list[str], list[dict[str, str]]]:
     criterion_ids = {item["criterion_id"] for item in criteria}
     imports: list[str] = []
-    for line in generated.imports:
+    for entry in generated.imports:
+        # Models often list a module name without the keyword; the result is checked below.
+        line = f"import {entry.strip()}" if BARE_MODULE.fullmatch(entry.strip()) else entry
         try:
             tree = ast.parse(line)
         except SyntaxError as exc:
@@ -692,9 +785,15 @@ def validate_criterion_tests(
         if not tree.body or not all(
             isinstance(node, ast.Import | ast.ImportFrom) for node in tree.body
         ):
-            raise WorkflowError("The generated imports contain something other than imports")
+            raise InvalidGeneratedTestShape(
+                f"The generated imports contain something other than imports: {line[:80]!r}"
+            )
         if bad := unsafe_use(tree):
-            raise WorkflowError(f"A generated import uses {bad!r}, which is not allowed")
+            # Nothing has run, and the corrected answer passes the same filter.
+            raise InvalidGeneratedTestShape(
+                f"A generated import uses {bad!r}, which is not allowed; "
+                "use pytest fixtures such as monkeypatch and tmp_path instead"
+            )
         imports.append(line.strip())
 
     tests: list[GeneratedCriterionTest] = []
@@ -821,16 +920,20 @@ def render_criterion_tests(
         "",
     ]
     for item in tests:
-        lines.extend([
-            "",
-            "# aigen",
-            f"# ticket: {ticket_id} criterion: {item.criterion_id} "
-            f"case: {item.case_id or 'none'} report: {version}",
-        ])
-        if not item.case_id:
-            reason = " ".join(item.extra_reason.split())[:200]
-            lines.append(f"# extra test, check the expected result: {reason}")
-        lines.extend([item.code, ""])
+        functions = _functions(item.code)
+        for function in functions:
+            lines.extend([
+                "",
+                "# aigen",
+                f"# ticket: {ticket_id} criterion: {item.criterion_id} "
+                f"case: {item.case_id or 'none'} report: {version}",
+            ])
+            if len(functions) > 1:
+                lines.append("# written together with other tests: check which case it follows")
+            if not item.case_id:
+                reason = " ".join(item.extra_reason.split())[:200]
+                lines.append(f"# extra test, check the expected result: {reason}")
+            lines.extend([function, ""])
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -865,7 +968,7 @@ def generated_test_pr_body(
             ]
         )
     if uncovered_cases:
-        sections.extend(["", f"Approved cases without a test: {', '.join(uncovered_cases)}"])
+        sections.extend(["", _unmarked_cases(uncovered_cases)])
     extras = [item for item in tests if not item.case_id]
     if extras:
         sections.extend(["", f"{len(extras)} extra test(s) follow no approved case; check them."])

@@ -61,19 +61,19 @@ def test_litellm_langsmith_callbacks_are_configured():
     assert "langsmith" in settings["failure_callback"]
 
 
-def test_prometheus_scrapes_authenticated_litellm_metrics():
+def test_prometheus_scrapes_unpublished_litellm_metrics_without_master_key():
     settings = litellm["litellm_settings"]
     assert "prometheus" in settings["callbacks"]
     assert "prometheus" not in settings["success_callback"]
     assert "litellm_cache_log.cache_logger" in settings["success_callback"]
     monitoring = yaml.safe_load((ROOT / "monitoring" / "prometheus.yml").read_text())
     target = next(job for job in monitoring["scrape_configs"] if job["job_name"] == "litellm")
-    assert target["static_configs"] == [{"targets": ["litellm:4000"]}]
-    assert target["authorization"]["credentials_file"] == "/run/secrets/litellm_prometheus_key"
-    assert "litellm_prometheus_key" in compose["prometheus"]["secrets"]
-    assert yaml.safe_load((ROOT / "docker-compose.yml").read_text())["secrets"] == {
-        "litellm_prometheus_key": {"environment": "PROXY_KEY"}
-    }
+    assert target["static_configs"] == [{"targets": ["litellm:4001"]}]
+    assert "authorization" not in target
+    assert compose["litellm"]["environment"]["PROMETHEUS_METRICS_PORT"] == "4001"
+    assert all(str(port).rsplit(":", 1)[-1] != "4001" for port in compose["litellm"]["ports"])
+    assert "secrets" not in compose["prometheus"]
+    assert "PROXY_KEY" not in compose["prometheus"].get("environment", {})
 
 
 @pytest.mark.parametrize(

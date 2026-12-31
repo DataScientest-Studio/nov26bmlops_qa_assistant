@@ -9,10 +9,8 @@ scrape_configs:
 
   - job_name: litellm
     metrics_path: /metrics
-    authorization:
-      credentials_file: /run/secrets/litellm_prometheus_key
     static_configs:
-      - targets: ["litellm:4000"]
+      - targets: ["litellm:4001"]
 
   # Meilisearch and TEI are up only after `make rag-up`.
   - job_name: meilisearch

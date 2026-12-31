@@ -22,7 +22,8 @@ TICKET_ID = re.compile(r"\bTX-\d+\b")
 ALLOWED_IMPORTS = {
     "collections", "conftest", "copy", "dataclasses", "datetime", "decimal", "enum", "fastapi",
     "fractions", "functools", "io", "itertools", "json", "math", "numpy", "pandas", "pyarrow",
-    "pydantic", "pytest", "re", "services", "sklearn", "tests", "typing", "unittest", "uuid",
+    "pydantic", "pytest", "re", "services", "sklearn", "sqlalchemy", "sqlite3", "tests",
+    "typing", "unittest", "uuid",
 }
 FORBIDDEN_BUILTINS = {
     "__builtins__", "__import__", "breakpoint", "compile", "delattr", "eval", "exec", "getattr",
@@ -35,6 +36,9 @@ FORBIDDEN_MEMBERS = {
     "urlopen", "xfail",
 }
 NETWORK_MODULES = {"httpx", "requests", "urllib", "urllib3"}
+# A plain "import requests" is accepted so a test can replace it; see _replaced_network_uses.
+PATCHABLE_IMPORTS = {"httpx", "requests"}
+EXCEPTION_SUFFIXES = ("Error", "Exception", "Timeout")
 
 
 class WorkflowError(Exception):
@@ -116,42 +120,56 @@ def _bound_names(tree: ast.AST) -> set[str]:
     return bound
 
 
-def _chain(node: ast.AST) -> set[str]:
-    parts: set[str] = set()
-    while isinstance(node, ast.Attribute):
-        parts.add(node.attr)
-        node = node.value
-    if isinstance(node, ast.Name):
-        parts.add(node.id)
-    return parts
-
-
 def _is_dunder(name: str) -> bool:
     return name.startswith("__") and name.endswith("__")
 
 
+def _replaced_network_uses(tree: ast.AST) -> set[int]:
+    """Nodes where naming a network module cannot send anything.
+
+    That is the target of monkeypatch.setattr, which replaces it, and the path to one of
+    its exception classes, which a fake raises.
+    """
+    allowed: set[int] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call) and node.args
+            and isinstance(node.func, ast.Attribute) and node.func.attr == "setattr"
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "monkeypatch"
+        ):
+            allowed.update(id(part) for part in ast.walk(node.args[0]))
+        elif isinstance(node, ast.Attribute) and node.attr.endswith(EXCEPTION_SUFFIXES):
+            allowed.update(id(part) for part in ast.walk(node))
+    return allowed
+
+
 def unsafe_use(tree: ast.AST) -> str | None:
     """The first thing in the code that generated tests may not use, or None."""
+    replaced = _replaced_network_uses(tree)
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import | ast.ImportFrom):
-            modules = (
-                [alias.name for alias in node.names]
-                if isinstance(node, ast.Import)
-                else [node.module or "."]
-            )
-            for module in modules:
-                if module.split(".")[0] not in ALLOWED_IMPORTS:
-                    return module
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                patchable = alias.name in PATCHABLE_IMPORTS and alias.asname is None
+                if root not in ALLOWED_IMPORTS and not patchable:
+                    return alias.name
+                if alias.name in FORBIDDEN_MEMBERS or _is_dunder(alias.name):
+                    return alias.name
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or "."
+            if module.split(".")[0] not in ALLOWED_IMPORTS:
+                return module
             for alias in node.names:
                 if alias.name in FORBIDDEN_MEMBERS | NETWORK_MODULES or _is_dunder(alias.name):
                     return alias.name
         elif isinstance(node, ast.Name):
             if node.id in FORBIDDEN_BUILTINS or _is_dunder(node.id):
                 return node.id
+            if node.id in NETWORK_MODULES and id(node) not in replaced:
+                return node.id
         elif isinstance(node, ast.Attribute):
             if node.attr in FORBIDDEN_MEMBERS or _is_dunder(node.attr):
                 return node.attr
-        elif isinstance(node, ast.Call):
-            if used := _chain(node.func) & NETWORK_MODULES:
-                return sorted(used)[0]
+            if node.attr in NETWORK_MODULES and id(node) not in replaced:
+                return node.attr
     return None

@@ -48,7 +48,7 @@ Sources: [Trello webhook](../backend/api/assistant_api/routes/trello.py),
 | [UC-15](./sequence-diagrams.md#uc-15-generate-manual-test-cases) | Generate manual test cases | A card with `Refinement_Completed` moves from To Do to In Progress. The assistant generates draft cases for uncovered acceptance criteria. |
 | UC-16 | Handle a missing prerequisite | If `Refinement_Completed` is missing, generation is skipped and the card receives retry guidance. |
 | UC-17 | Reuse existing coverage | If approved cases associated with the ticket already cover every criterion, no new draft is generated and the card receives an explanation. |
-| UC-18 | Review and approve a draft | A listed approver reviews, edits and approves draft cases in Streamlit; `TC_Gen_Completed` is added when every criterion has an approved case. |
+| UC-18 | Review and decide on drafts | A listed approver reviews, edits, approves or rejects draft cases in Streamlit; `TC_Review_Completed` is added once every draft has a decision, the approved cases are indexed and a current criterion has one. Criteria without one are listed on the card. |
 | UC-19 | Index an approved case | Approval queues Meilisearch indexing. Index status is visible in the UI, and failed indexing can be retried. |
 | UC-20 | Check or link duplicates | Through the API, a user can check a draft against approved cases and link it to a matching case. These actions are not currently exposed in the Streamlit UI. |
 | UC-21 | Clear manual case data | An operator explicitly confirms `make flush-test-cases` to remove manual cases and their related records and index documents. |
@@ -60,7 +60,7 @@ Sources: [manual test-case workflow](../README.QA_ASSISTANT.md#manual-test-cases
 
 | ID | Use case | Trigger and outcome |
 | --- | --- | --- |
-| [UC-22](./sequence-diagrams.md#uc-22-generate-pytest-tests-from-approved-cases) | Start test generation | A card moves from In Progress to Ready for test with `Refinement_Completed`, exactly one GitHub PR attachment and at least one approved case. |
+| [UC-22](./sequence-diagrams.md#uc-22-generate-pytest-tests-from-approved-cases) | Start test generation | A card moves from In Progress to Ready for test with `Refinement_Completed`, exactly one GitHub PR attachment, a finished case review and at least one approved case. |
 | UC-23 | Collect PR and RAG context | The assistant gathers acceptance criteria, approved cases, the attached PR's diff and head source, and retrieved specification and test context. |
 | UC-24 | Generate tests per criterion | The writer produces pytest tests that follow the approved cases, or a reason for omitting a criterion. |
 | UC-25 | Validate generated code | The assistant checks syntax, names, criterion and case IDs, and disallowed operations; certain invalid outputs get one correction attempt. |
