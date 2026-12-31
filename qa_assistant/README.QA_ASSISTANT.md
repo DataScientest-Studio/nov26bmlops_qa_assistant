@@ -909,6 +909,11 @@ receives a short comment with the case count and an instruction to use the Strea
 **Test case review** page. Without `Refinement_Completed`, generation is skipped and the comment explains
 how to retry the transition.
 
+If the model returns an invalid structured response, the assistant retries once with
+format guidance and, when using LiteLLM, bypasses cache reads for that retry. If the
+second response is also invalid, no drafts are created and the card receives an error
+comment. When comment delivery is uncertain, inspect the card before retrying.
+
 QA reviews each draft in Streamlit and can save edits, approve it as a new case or reject
 it. Only users listed in `TEST_CASE_APPROVERS` (or `MAINTAINERS` when that is empty) may
 approve, link or reject a case; with neither set, these actions are refused.

@@ -240,7 +240,21 @@ class ManualTestCasePipeline:
                 StructuredOutputValidationError,
                 OpenAIError,
             ) as exc:
-                self.store.update_job(action_id, "failed", error_type=type(exc).__name__)
+                if isinstance(exc, StructuredOutputValidationError):
+                    self.store.update_job(
+                        action_id,
+                        "ready_comment",
+                        comment=(
+                            "QA Assistant: manual test case generation failed. The model response "
+                            "did not match the required test case format. No drafts were created. "
+                            "Check the assistant logs, then move the card from To Do to "
+                            "In Progress to retry."
+                        ),
+                        generation_outcome="generation_error",
+                        error_type=type(exc).__name__,
+                    )
+                else:
+                    self.store.update_job(action_id, "failed", error_type=type(exc).__name__)
                 try:
                     self.board.update_labels(
                         card_id,
@@ -281,6 +295,7 @@ class ManualTestCasePipeline:
                         "already_covered",
                         "no_cases",
                         "validation_failed",
+                        "generation_error",
                     }
                     and ("manual test case" in comment or outcome != "generated")
                 )
@@ -297,7 +312,7 @@ class ManualTestCasePipeline:
                         and REFINEMENT_COMPLETED_LABEL in card.labels
                     ):
                         outcome = job.get("generation_outcome", "generated")
-                        if outcome == "validation_failed":
+                        if outcome in {"validation_failed", "generation_error"}:
                             self.board.update_labels(
                                 card_id,
                                 add=(REVIEW_ERROR_LABEL,),
@@ -337,7 +352,8 @@ class ManualTestCasePipeline:
                             card_id,
                             remove=(TEST_CASES_GENERATING_LABEL,),
                         )
-                self.store.update_job(action_id, "completed")
+                final_state = "failed" if job.get("generation_outcome") == "generation_error" else "completed"
+                self.store.update_job(action_id, final_state)
             except (ValueError, OSError, requests.RequestException, TrelloError) as exc:
                 self.store.update_job(action_id, "uncertain", error_type=type(exc).__name__)
                 logger.error(

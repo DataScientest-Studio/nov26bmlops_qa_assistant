@@ -2,9 +2,11 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from langchain.agents.structured_output import StructuredOutputValidationError
+from langchain_core.messages import AIMessage
 
 from backend.adapters.trello.client import MemoryBoard
-from backend.adapters.trello.models import BoardEvent, Card
+from backend.adapters.trello.models import BoardEvent, Card, TrelloError
 from backend.api.assistant_api.core.schemas import (
     DuplicateCaseMatches,
     ManualTestCase,
@@ -442,6 +444,46 @@ def test_validation_failure_is_commented_and_sets_review_error(tmp_path):
     assert REVIEW_ERROR_LABEL in board.card(card.id).labels
     assert TEST_CASES_GENERATED_LABEL not in board.card(card.id).labels
     assert BLOCKED_LABEL not in board.card(card.id).labels
+
+
+@pytest.mark.parametrize("comment_fails", [False, True])
+def test_invalid_model_output_is_commented_or_marked_uncertain(tmp_path, monkeypatch, comment_fails):
+    class InvalidOutputWriter(FakeWriter):
+        def write(self, data):
+            raise StructuredOutputValidationError(
+                "ManualTestCaseSet", ValueError("private response"), AIMessage(content="private output"),
+            )
+
+    board = MemoryBoard(labels=(
+        "Refinement_Completed", TEST_CASES_GENERATING_LABEL, TEST_CASES_GENERATED_LABEL,
+        TEST_CASES_REVIEWED_LABEL, REVIEW_ERROR_LABEL, BLOCKED_LABEL,
+    ))
+    card = Card(
+        id="card-108", name="TX-108: Training", desc=FULL_TX107_DESCRIPTION,
+        list_name="In Progress", labels=("Refinement_Completed",), attachments=(),
+    )
+    board.add_card(card)
+    if comment_fails:
+        def fail_comment(card_id, text):
+            raise TrelloError("delivery uncertain")
+        monkeypatch.setattr(board, "add_comment", fail_comment)
+    pipeline, store, _, _ = make_pipeline(tmp_path, board, InvalidOutputWriter())
+    pipeline.enqueue(BoardEvent("invalid-output", "card_moved", card.id, "qa", "To Do", "In Progress"))
+
+    assert pipeline.run_once() is True
+    assert REVIEW_ERROR_LABEL in board.card(card.id).labels
+    assert pipeline.run_once() is True
+    if not comment_fails:
+        assert pipeline.run_once() is True
+    store.recover()
+
+    generation = store.list_generations()[0]
+    assert generation["state"] == ("uncertain" if comment_fails else "failed")
+    assert store.list_cases("draft") == []
+    assert "model response did not match the required test case format" in generation["comment"]
+    assert "private" not in generation["comment"]
+    assert len(board.comments) == (0 if comment_fails else 1)
+    assert pipeline.run_once() is False
 
 
 def test_missing_human_approved_label_skips_generation(tmp_path):
